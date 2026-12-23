@@ -348,17 +348,24 @@ You can check the .spec source [here](https://github.com/JMarcosHP/fedora-builds
 
 ### DNF5 Plugin Setup
 
-#### 20. Install pre/post snapshot hooks and rollback utility
+#### 20. Install DNF5 snapshot plugin and rollback utility
+
+The snapshot hooks are packaged as `snapper-plugin-dnf5`, available from COPR. If you previously installed the manual hook scripts from an older revision of this guide, remove them first so DNF5 does not load two hook sets:
 
 ```bash
-sudo mkdir -p /etc/dnf/libdnf5-plugins/actions.d/
-sudo install -m 644 ~/Fedora-Indestructible/scripts/snapper-plugin-dnf5/snapper.actions /etc/dnf/libdnf5-plugins/actions.d/
-sudo chmod +x /etc/dnf/libdnf5-plugins/actions.d/snapper.actions
-sudo install -m 755 ~/Fedora-Indestructible/scripts/snapper-plugin-dnf5/snapper-*.sh /usr/local/bin/
-sudo chmod +x /usr/local/bin/snapper-*.sh
-sudo install -m 755 ~/Fedora-Indestructible/scripts/system-rollback /usr/local/bin/system-rollback
-sudo chmod +x /usr/local/bin/system-rollback
+sudo rm -f /etc/dnf/libdnf5-plugins/actions.d/snapper.actions /usr/local/bin/snapper-*.sh
 ```
+
+Install the plugin and rollback utility:
+
+```bash
+sudo dnf copr enable jmarcoshp/snapper-plugin-dnf5 -y
+sudo dnf check-update || true
+sudo dnf install snapper-plugin-dnf5 -y
+sudo install -m 755 ~/Fedora-Indestructible/scripts/system-rollback /usr/local/bin/system-rollback
+```
+
+The plugin configuration lives at `/etc/snapper-plugin-dnf5.conf`. See [plugin explanation](../plugin-explanation.md) for details.
 
 #### 21. Unmount, restore SELinux, and reboot
 
@@ -375,7 +382,8 @@ Verify after reboot:
 ```bash
 snapper -c root ls
 sudo systemctl is-active grub-btrfsd.service snapper-timeline.timer snapper-cleanup.timer
-ls -l /usr/local/bin/snapper-*.sh /usr/local/bin/system-rollback
+rpm -q snapper-plugin-dnf5
+ls -l /usr/share/dnf5/libdnf.plugins.conf.d/actions.d/snapper.actions /usr/local/bin/system-rollback
 ```
 
 ## Final Notes

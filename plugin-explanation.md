@@ -26,7 +26,9 @@
 
 ## Overview
 
-The Snapper [DNF5 plugin](https://github.com/JMarcosHP/Fedora-Indestructible/tree/main/scripts/snapper-plugin-dnf5) and the [system-rollback](https://github.com/JMarcosHP/Fedora-Indestructible/blob/main/scripts/system-rollback) utility are the critical components that bridge the gap between snapshot creation and bootable system recovery. Unlike openSUSE, which has native integration between Snapper, Zypper, and the bootloader, Fedora requires additional configuration to ensure DNF5 transactions are snapshotted and rollbacks keep GRUB consistent.
+The Snapper [DNF5 plugin](https://github.com/JMarcosHP/snapper-plugin-dnf5) and the [system-rollback](https://github.com/JMarcosHP/Fedora-Indestructible/blob/main/scripts/system-rollback) utility are the critical components that bridge the gap between snapshot creation and bootable system recovery. Unlike openSUSE, which has native integration between Snapper, Zypper, and the bootloader, Fedora requires additional configuration to ensure DNF5 transactions are snapshotted and rollbacks keep GRUB consistent.
+
+The plugin is packaged as `snapper-plugin-dnf5` and installed from [COPR](https://copr.fedorainfracloud.org/coprs/jmarcoshp/snapper-plugin-dnf5/) while the package goes through Fedora review. The rollback utility remains in this repository.
 
 ## The Problem
 
@@ -38,40 +40,43 @@ Two gaps exist on vanilla Fedora:
 
 ## The Solution
 
-This repository ships two cooperating pieces:
+This repository setup ships two cooperating pieces:
 
-- A `libdnf5-plugin-actions` hook set (`snapper.actions` + `snapper-*.sh`) that snapshots every transaction with accurate descriptions and an `important=yes|no` flag.
+- The packaged `snapper-plugin-dnf5` hook set, snapshots every transaction with concise descriptions, an `important=yes|no` flag, and an RPM SQLite WAL checkpoint.
 - A `system-rollback` script that restores by hand. Renames the target subvolume, creates a writable copy from a RO snapper snapshot and migrates child subvolumes, without ever touching the default subvolume (in this case btrfs top-level ID 5) similar to btrfs-assistant. Allowing to keep GRUB entries consistent.
 
 ## How It Works
 
 ### 1. Transaction Detection
 
-Every DNF5 transaction (CLI `dnf`, Discover/PackageKit via `dnf5daemon`, Cockpit) triggers `libdnf5-plugin-actions` hooks defined in `scripts/snapper-plugin-dnf5/snapper.actions`:
+Every DNF5 transaction (CLI `dnf`, Discover/PackageKit via `dnf5daemon`, Cockpit) triggers `libdnf5-plugin-actions` hooks installed by the package:
 
-- `goal_resolved:*:in/out` → `snapper-important.sh ${pid} ${pkg.name}`
-- `pre_transaction` → `snapper-pre.sh ${pid}` + `snapper-gui-pkg.sh ${pid} ${pkg.action} ${pkg.name}` (incoming only)
-- `post_transaction` → `snapper-post.sh ${pid}`
+- `pre_transaction` runs the JSON collector once to query `trans_packages`, then runs the main hook to create the PRE snapshot.
+- `post_transaction` runs the main hook to checkpoint the RPM database and create the linked POST snapshot.
+
+Hooks use `enabled=host-only`, so transactions with an `--installroot` different from `/` are ignored, and `raise_error=0`, so snapshot failures are logged without aborting DNF5. The authoritative config is `/etc/snapper-plugin-dnf5.conf`; `SNAPPER_PLUGIN_CONFIG_FILE` overrides it for testing.
 
 ### 2. Important-Flag Gathering
 
-`snapper-important.sh` evaluates each resolved package against critical-subsystem patterns (kernel, dracut, glibc, systemd, grub2, shim, firmware, NVIDIA/AMD, Mesa/Vulkan, ROCm) and accumulates `important=yes|no` per PID in `/run/snapper-actions/`. A single match flags the whole transaction — used for Snapper retention (`NUMBER_LIMIT_IMPORTANT`).
+`important_packages` in `/etc/snapper-plugin-dnf5.conf` lists glob patterns for critical subsystems (kernel, dracut, glibc, systemd, grub2, shim, firmware, NVIDIA/AMD, Mesa/Vulkan, ROCm). A single match in the transaction marks the snapshots with `important=yes` userdata, which Snapper retention can preserve with `NUMBER_LIMIT_IMPORTANT`.
 
 ### 3. Description Building
 
-`snapper-desc.sh` inspects the originating process:
-- GUI (`dnf5daemon` / `packagekitd`) → `GUI`
-- CLI → normalized command (`upgrade`→`update`, `erase`→`remove`)
+The plugin summarizes transactions instead of storing raw command lines:
 
-`snapper-gui-pkg.sh` tallies only **incoming** (`direction=in`) package actions. Outgoing entries are ignored by design — every upgrade produces both an incoming new version and an outgoing old version, so counting both double-counts and makes bulk updates look like mass removals. At POST time, upgrades dominating → `GUI update`, otherwise → `GUI install <first package>`.
+- CLI: `dnf install htop`, `dnf install 16 packages (rsms-inter-fonts +15)`, `dnf remove 2 packages (tree +1)`.
+- GUI: `GUI update 12 packages (kernel +11)`, `GUI install sl`, `GUI remove 2 packages (cowsay +1)`.
+- Offline: `dnf offline install sl`.
+
+GUI transactions are detected from `packagekitd` or `dnf5daemon` in the originating process command line. Transactions run with `dnf5 offline _execute` add the `offline` prefix. The Python collector only gathers transaction package data; description and validation logic run in Bash.
 
 ### 4. PRE Snapshot
 
-`snapper-pre.sh` creates the PRE snapshot (`snapper -c root create -c number -t pre`) with description and `important=` userdata, stores its number by PID, and ensures `/usr/lib/sysimage/libdnf5` exists (missing dir on fresh installs leaves orphaned PRE snapshots).
+The pre hook validates the config and Snapper config, checks that `/usr/lib/sysimage/libdnf5` exists, records the description and `important` flag, and creates the PRE snapshot with `snapper -c <config> create -c number -t pre -p -u important=... -d ...`. A missing Snapper config logs a warning and skips the snapshot; an invalid config or missing libdnf5 directory logs a critical error.
 
 ### 5. POST Snapshot + WAL Fix
 
-`snapper-post.sh` refines the GUI description from the tally, updates the PRE description, applies the SQLite WAL checkpoint (`snapper-wal-checkpoint.sh`, needed on Fedora 44+ for libdnf5 consistency, best-effort), creates the linked POST snapshot, and cleans `/run/snapper-actions/` state.
+The post hook runs a best-effort SQLite WAL checkpoint on `/usr/lib/sysimage/rpm/rpmdb.sqlite` (`wal_checkpoint = true`), creates the linked POST snapshot with the same description and `important` userdata, and cleans the per-PID state directory under `/run/snapper-plugin-dnf5/`. The checkpoint reduces inconsistencies between filesystem state and the RPM database on Fedora 44+.
 
 ### 6. Bootable Snapshots
 
@@ -93,33 +98,38 @@ On failure it auto-undoes (moves children back, deletes incomplete snapshot, ren
 
 ## Installation
 
-The plugin and utility are installed during first-boot setup:
+The plugin is installed from COPR during first-boot setup, together with the rollback utility. If you previously installed the manual hook scripts from an older revision of this guide, remove them first so DNF5 does not load two hook sets:
 
 ```bash
-sudo mkdir -p /etc/dnf/libdnf5-plugins/actions.d/
-sudo install -m 644 ~/Fedora-Indestructible/scripts/snapper-plugin-dnf5/snapper.actions /etc/dnf/libdnf5-plugins/actions.d/
-sudo chmod +x /etc/dnf/libdnf5-plugins/actions.d/snapper.actions
-sudo install -m 755 ~/Fedora-Indestructible/scripts/snapper-plugin-dnf5/snapper-*.sh /usr/local/bin/
-sudo chmod +x /usr/local/bin/snapper-*.sh
-sudo install -m 755 ~/Fedora-Indestructible/scripts/system-rollback /usr/local/bin/system-rollback
-sudo chmod +x /usr/local/bin/system-rollback
+sudo rm -f /etc/dnf/libdnf5-plugins/actions.d/snapper.actions /usr/local/bin/snapper-*.sh
 ```
+
+Then install the packaged plugin and the rollback utility:
+
+```bash
+sudo dnf copr enable jmarcoshp/snapper-plugin-dnf5 -y
+sudo dnf check-update || true
+sudo dnf install snapper-plugin-dnf5 -y
+sudo install -m 755 ~/Fedora-Indestructible/scripts/system-rollback /usr/local/bin/system-rollback
+```
+
+Edit `/etc/snapper-plugin-dnf5.conf` to change `enabled`, `snapper_config`, `cleanup_algorithm`, `wal_checkpoint`, or `important_packages`.
 
 ## Compatibility
 
-`system-rollback` and snapper dnf plugins are
+`snapper-plugin-dnf5` and `system-rollback` are
 
 **Compatible with:**
-- Distros that ship DNF5 by default (only for snapper plugin, rollback script is independent)
+- Fedora 44 or newer with DNF5 5.4+ for the plugin (the rollback script is distro-independent)
 - Distros using snapper snapshots
 - Systems with a flat BTRFS subvolume layout
 
 **Requirements:**
 - GRUB2 as the bootloader
 - `grub-btrfs` installed and configured for snapshot menu
-- Snapper with a configuration for `/` (the name can be anyone, but `system-rollback` expects `root` by default, this behavior can be changed with `-c <config>` option or `CONFIG` variable inside the script)
+- Snapper with a configuration for `/` (default `root`, adjustable in `/etc/snapper-plugin-dnf5.conf`)
 - BTRFS filesystem with snapshot-capable subvolumes
-- `libdnf5-plugin-actions` installed
+- `libdnf5-plugin-actions` installed (required by `snapper-plugin-dnf5`)
 
 ## Troubleshooting
 
@@ -127,6 +137,7 @@ sudo chmod +x /usr/local/bin/system-rollback
 
 ```bash
 sudo snapper -c root ls
+rpm -q snapper-plugin-dnf5
 sudo systemctl status grub-btrfsd
 ```
 
@@ -139,20 +150,22 @@ sudo system-rollback -n <snapper snapshot number ID> # -n = dry-run, no changes 
 
 Default must stay ID `5`. The script warns if it differs.
 
-
 ## Technical Details
 
 ### Plugin Location
 
 ```
-# Hooks
-/etc/dnf/libdnf5-plugins/actions.d/snapper.actions
-# Helpers
-/usr/local/bin/snapper-{pre,post,desc,gui-pkg,important,wal-checkpoint}.sh
+# Actions hook
+/usr/share/dnf5/libdnf.plugins.conf.d/actions.d/snapper.actions
+# Plugin helpers
+/usr/libexec/snapper-plugin-dnf5/snapper-hook
+/usr/libexec/snapper-plugin-dnf5/snapper-collector
+# Configuration
+/etc/snapper-plugin-dnf5.conf
+# Runtime state
+/run/snapper-plugin-dnf5/<PID>/
 # Rollback
 /usr/local/bin/system-rollback
-# State
-/run/snapper-actions/snapper_*_${PID}
 ```
 
 ### Execution Environment
@@ -161,7 +174,7 @@ Hooks run with root privileges inside the DNF5 transaction context, keyed by PID
 
 ## Credits
 
-DNF5 Snapper plugin original code by [Sysguides](https://github.com/SysGuides/sysguides-snapper-fedora). Enhanced Snapshot description logic is original from this repository.
+`snapper-plugin-dnf5` is developed and maintained in its own [repository](https://github.com/JMarcosHP/snapper-plugin-dnf5).
 
 Special thanks to [btrfs-assistant](https://gitlab.com/btrfs-assistant/btrfs-assistant) developers for their original code logic idea for btrfs rollbacks.
 
@@ -169,5 +182,7 @@ Special thanks to [btrfs-assistant](https://gitlab.com/btrfs-assistant/btrfs-ass
 
 - [Installation variants](https://github.com/JMarcosHP/Fedora-Indestructible#installation-variants)
 - [Rollback Guide](https://github.com/JMarcosHP/Fedora-Indestructible/blob/main/rollbacks.md)
+- [snapper-plugin-dnf5 repository](https://github.com/JMarcosHP/snapper-plugin-dnf5)
+- [snapper-plugin-dnf5 on COPR](https://copr.fedorainfracloud.org/coprs/jmarcoshp/snapper-plugin-dnf5/)
 - [openSUSE Snapper Issue #722](https://github.com/openSUSE/snapper/issues/722)
 - [Fedora Wiki - Relocate RPM to /usr](https://fedoraproject.org/wiki/Changes/RelocateRPMToUsr)

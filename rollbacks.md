@@ -328,15 +328,18 @@ sudo system-rollback clean
 
 ### No snapshots after dnf / Discover / Cockpit updates
 
-Check that the Snapper plugin is installed and executable:
+Check that the Snapper plugin is installed and enabled:
 ```bash
 snapper -c root ls
-ls -l /etc/dnf/libdnf5-plugins/actions.d/snapper.actions
-ls -l /usr/local/bin/snapper-*.sh
+rpm -q snapper-plugin-dnf5
+ls -l /usr/share/dnf5/libdnf.plugins.conf.d/actions.d/snapper.actions
+ls -l /usr/libexec/snapper-plugin-dnf5/
+grep -E '^(enabled|snapper_config)' /etc/snapper-plugin-dnf5.conf
 systemctl status snapper-timeline.timer snapper-cleanup.timer
 ```
 
-- `snapper.actions` missing → redo [DNF5 Plugin Setup](guides/DESKTOP.md#dnf5-plugin-setup).
+- `snapper-plugin-dnf5` or `snapper.actions` missing → redo [DNF5 Plugin Setup](guides/DESKTOP.md#dnf5-plugin-setup) or `sudo dnf reinstall snapper-plugin-dnf5 -y`.
+- `enabled = false` or wrong `snapper_config` → edit `/etc/snapper-plugin-dnf5.conf`.
 - `libdnf5-plugin-actions` missing → `sudo dnf install libdnf5-plugin-actions -y`.
 
 ### Snapshots exist but GRUB shows nothing

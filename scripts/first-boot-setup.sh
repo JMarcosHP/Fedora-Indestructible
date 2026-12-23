@@ -17,7 +17,6 @@ fi
 # Paths relative to this script (repo/scripts/first-boot-setup.sh).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
-SNAPPER_SRC="$REPO_ROOT/scripts/snapper-plugin-dnf5"
 ROLLBACK_SRC="$REPO_ROOT/scripts/system-rollback"
 UPDATEDB_SRC="$REPO_ROOT/configuration/updatedb.conf"
 
@@ -25,7 +24,7 @@ UPDATEDB_SRC="$REPO_ROOT/configuration/updatedb.conf"
 SNAPPER_USER="${SUDO_USER:-root}"
 
 # Required repo files must exist before changing anything.
-for f in "$SNAPPER_SRC/snapper.actions" "$ROLLBACK_SRC" "$UPDATEDB_SRC"; do
+for f in "$ROLLBACK_SRC" "$UPDATEDB_SRC"; do
     [[ -e "$f" ]] || { echo "ERROR: required file not found: $f" >&2; exit 1; }
 done
 
@@ -149,15 +148,12 @@ sed -i \
     /etc/default/grub-btrfs/config
 grub2-mkconfig -o /boot/grub2/grub.cfg
 
-# Step 20: DNF5 pre/post snapshot hooks and rollback utility.
+# Step 20: DNF5 snapshot plugin from COPR and rollback utility.
 step "9" "Install DNF5 plugin and system-rollback"
-mkdir -p /etc/dnf/libdnf5-plugins/actions.d/
-install -m 644 "$SNAPPER_SRC/snapper.actions" /etc/dnf/libdnf5-plugins/actions.d/
-chmod +x /etc/dnf/libdnf5-plugins/actions.d/snapper.actions
-install -m 755 "$SNAPPER_SRC"/snapper-*.sh /usr/local/bin/
-chmod +x /usr/local/bin/snapper-*.sh
+dnf copr enable jmarcoshp/snapper-plugin-dnf5 -y
+dnf check-update || true
+dnf install snapper-plugin-dnf5 -y
 install -m 755 "$ROLLBACK_SRC" /usr/local/bin/system-rollback
-chmod +x /usr/local/bin/system-rollback
 
 # Step 21: cleanup, restore SELinux, reboot with countdown.
 step "10" "Unmount and reboot"

@@ -48,7 +48,7 @@ All configurations use:
 - Flat subvolume layout inspired by openSUSE, adapted for Fedora / RHEL
 - GRUB2 with grub-btrfs integration (via `jmarcoshp/grub-btrfs` COPR)
 - Anaconda installer with custom partitioning
-- Custom DNF5 `libdnf5-plugin-actions` integration for pre/post snapshots
+- Packaged DNF5 `libdnf5-plugin-actions` integration (`snapper-plugin-dnf5`) for pre/post snapshots
 - Rollback utilities for different variants (CLI/GUI) btrfs-assistant and `system-rollback` script
 
 ## Prerequisites
@@ -116,7 +116,7 @@ Automatic snapshot management with:
 - Configurable retention policies
 - Bootable snapshots accessible from GRUB
 
-This [plugin](https://github.com/JMarcosHP/Fedora-Indestructible/tree/main/scripts/snapper-plugin-dnf5) bridges the gap between Fedora and openSUSE's native snapshot integration, making rollbacks truly seamless.
+This [plugin](https://github.com/JMarcosHP/snapper-plugin-dnf5) bridges the gap between Fedora and openSUSE's native snapshot integration, making rollbacks truly seamless. It is installed from [COPR](https://copr.fedorainfracloud.org/coprs/jmarcoshp/snapper-plugin-dnf5/) while the package goes through Fedora review.
 For a detailed explanation about this plugin please [see](plugin-explanation.md).
 
 ### System-Rollback Utility
