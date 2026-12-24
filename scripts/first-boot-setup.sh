@@ -43,34 +43,39 @@ mkdir -p /mnt/fedora
 mount -o subvolid=5,noatime,nodiratime,space_cache=v2,compress=zstd:3 "$SYSTEM" /mnt/fedora
 
 # Step 13: recreate /var with COW disabled (databases, VMs, containers).
+# Kickstart's %pre-install already sets +C on the empty subvolume.
 step "2" "Disable COW for /var"
 cd /mnt/fedora
-mv var var-tmp
-btrfs subvolume create var
-chattr +C var
-cp -ar var-tmp/. var/
-# Nested subvolumes (e.g. lib/portables) were flattened by the copy;
-# rebuild each as a real subvolume, shallowest first.
-NESTED_LIST="$(btrfs subvolume list -o /mnt/fedora/var-tmp | sed -n 's/.* path //p' | sed 's|^var-tmp/||')"
-if [[ -n "$NESTED_LIST" ]]; then
-    echo "$NESTED_LIST" | awk -F/ '{print NF, $0}' | sort -n | cut -d' ' -f2- |
-    while IFS= read -r rel; do
-        mv "/mnt/fedora/var/$rel" "/mnt/fedora/var/$rel.migrate-tmp"
-        btrfs subvolume create "/mnt/fedora/var/$rel"
-        chattr +C "/mnt/fedora/var/$rel"
-        cp -ar "/mnt/fedora/var/$rel.migrate-tmp/." "/mnt/fedora/var/$rel/"
-        rm -rf "/mnt/fedora/var/$rel.migrate-tmp"
-    done
+if lsattr -d /mnt/fedora/var 2>/dev/null | awk '{print $1}' | grep -q C; then
+    echo "==> /var already has NOCOW (+C); skipping rebuild"
+else
+    mv var var-tmp
+    btrfs subvolume create var
+    chattr +C var
+    cp -ar var-tmp/. var/
+    # Nested subvolumes (e.g. lib/portables) were flattened by the copy;
+    # rebuild each as a real subvolume, shallowest first.
+    NESTED_LIST="$(btrfs subvolume list -o /mnt/fedora/var-tmp | sed -n 's/.* path //p' | sed 's|^var-tmp/||')"
+    if [[ -n "$NESTED_LIST" ]]; then
+        echo "$NESTED_LIST" | awk -F/ '{print NF, $0}' | sort -n | cut -d' ' -f2- |
+        while IFS= read -r rel; do
+            mv "/mnt/fedora/var/$rel" "/mnt/fedora/var/$rel.migrate-tmp"
+            btrfs subvolume create "/mnt/fedora/var/$rel"
+            chattr +C "/mnt/fedora/var/$rel"
+            cp -ar "/mnt/fedora/var/$rel.migrate-tmp/." "/mnt/fedora/var/$rel/"
+            rm -rf "/mnt/fedora/var/$rel.migrate-tmp"
+        done
+    fi
+    # Delete original nested subvolumes deepest-first, then var-tmp itself.
+    btrfs subvolume list -o /mnt/fedora/var-tmp | sed -n 's/.* path //p' \
+        | awk -F/ '{print NF, $0}' | sort -rn | cut -d' ' -f2- \
+        | while IFS= read -r child; do
+            btrfs subvolume delete "/mnt/fedora/$child"
+        done
+    btrfs subvolume delete /mnt/fedora/var-tmp
+    VAR_ID="$(btrfs subvolume show /mnt/fedora/var | awk '/Subvolume ID:/ {print $NF}')"
+    umount -l /var && mount -o "subvolid=$VAR_ID",noatime,nodiratime,space_cache=v2 "$SYSTEM" /var
 fi
-# Delete original nested subvolumes deepest-first, then var-tmp itself.
-btrfs subvolume list -o /mnt/fedora/var-tmp | sed -n 's/.* path //p' \
-    | awk -F/ '{print NF, $0}' | sort -rn | cut -d' ' -f2- \
-    | while IFS= read -r child; do
-        btrfs subvolume delete "/mnt/fedora/$child"
-    done
-btrfs subvolume delete /mnt/fedora/var-tmp
-VAR_ID="$(btrfs subvolume show /mnt/fedora/var | awk '/Subvolume ID:/ {print $NF}')"
-umount -l /var && mount -o "subvolid=$VAR_ID",noatime,nodiratime,space_cache=v2 "$SYSTEM" /var
 # Expect the C flag below.
 lsattr -d /mnt/fedora/var
 
@@ -78,10 +83,15 @@ lsattr -d /mnt/fedora/var
 # Any pre-existing swap entry is preserved as-is.
 step "3" "Tune fstab"
 FSTAB_FILE=/mnt/fedora/root/etc/fstab
-SWAP_ENTRIES="$(awk '$1 !~ /^#/ && $3 == "swap"' "$FSTAB_FILE")"
-(
-    head -n 10 "$FSTAB_FILE" | awk '$1 ~ /^#/ || $3 != "swap"'
-    cat <<EOF
+FSTAB_PRETUNED=0
+if grep -q 'subvol=root,noatime,space_cache=v2,compress=zstd:3' "$FSTAB_FILE"; then
+    FSTAB_PRETUNED=1
+    echo "==> fstab already tuned; skipping rewrite"
+else
+    SWAP_ENTRIES="$(awk '$1 !~ /^#/ && $3 == "swap"' "$FSTAB_FILE")"
+    (
+        head -n 10 "$FSTAB_FILE" | awk '$1 ~ /^#/ || $3 != "swap"'
+        cat <<EOF
 UUID=$ESP_UUID                             /boot/efi   vfat   noatime,errors=remount-ro,umask=0077,shortname=winnt                0 1
 UUID=$SYSTEM_UUID  /           btrfs  subvol=root,noatime,space_cache=v2,compress=zstd:3                  0 0
 UUID=$SYSTEM_UUID  /home       btrfs  subvol=home,noatime,space_cache=v2,compress=zstd:3                  0 0
@@ -90,17 +100,22 @@ UUID=$SYSTEM_UUID  /srv        btrfs  subvol=srv,noatime,space_cache=v2,compress
 UUID=$SYSTEM_UUID  /usr/local  btrfs  subvol=usr_local,noatime,space_cache=v2,compress=zstd:3             0 0
 UUID=$SYSTEM_UUID  /var        btrfs  subvol=var,noatime,space_cache=v2                                   0 0
 EOF
-    if [[ -n "$SWAP_ENTRIES" ]]; then
-        # Realign to the same columns as the injected entries above.
-        awk '{ printf "%-41s  %-10s  %-5s  %-66s  %s %s\n", $1, $2, $3, $4, $5, $6 }' <<< "$SWAP_ENTRIES"
-    fi
-) > "$FSTAB_FILE.tmp" && mv -f "$FSTAB_FILE.tmp" "$FSTAB_FILE"
+        if [[ -n "$SWAP_ENTRIES" ]]; then
+            # Realign to the same columns as the injected entries above.
+            awk '{ printf "%-41s  %-10s  %-5s  %-66s  %s %s\n", $1, $2, $3, $4, $5, $6 }' <<< "$SWAP_ENTRIES"
+        fi
+    ) > "$FSTAB_FILE.tmp" && mv -f "$FSTAB_FILE.tmp" "$FSTAB_FILE"
+fi
 systemctl daemon-reload
 mount -av
 
 # Step 15: defragment existing data with zstd.
 step "4" "Recompress with zstd"
-btrfs filesystem defragment -r -v -czstd /mnt/fedora/{root,home,srv,opt,usr_local}
+if (( FSTAB_PRETUNED )); then
+    echo "==> compression already tuned by kickstart; skipping defragment"
+else
+    btrfs filesystem defragment -r -v -czstd /mnt/fedora/{root,home,srv,opt,usr_local}
+fi
 cd /
 
 # Step 16: show GRUB menu (needed to boot snapshots).
