@@ -11,6 +11,7 @@
 - [Installation Guides](#installation-guides)
 - [Key Features Explained](#key-features-explained)
 - [Post-Installation automated script](#post-installation-automated-script)
+- [About Kickstart / Templates](#about-kickstart--templates)
 - [Rolling Back Your System](#rolling-back-your-system)
 - [Contributing](#contributing)
 - [Support the Project](#support-the-project)
@@ -35,13 +36,16 @@ Whether you're experimenting with new software, performing risky upgrades, or si
 
 ## Installation variants
 
-This repository provides two installation variants:
+This repository provides two installation methods for each edition:
+
+- **Kickstart (recommended)**: automates partitioning, the six Btrfs subvolumes, `/var` NOCOW, `fstab` `zstd:3` tuning, packages, user and network from an edited template on a second USB drive.
+- **Manual (alternative)**: the Anaconda walkthrough, kept for dual boot, LUKS encryption, custom layouts or anyone who prefers to do every step by hand.
 
 ### Desktop Systems (x86_64, UEFI)
-- **Workstation + KDE Plasma**: Anaconda Web graphical install with manual partitioning
+- **Workstation + KDE Plasma**: Fedora Everything netinst with a Kickstart template selecting the desktop environment, or the manual Anaconda install
 
 ### Server Systems (x86_64, UEFI)
-- **Fedora Server + Headless Management**: Anaconda GTK graphical install with static IP, Cockpit, and Blivet-GUI manual partitioning
+- **Fedora Server + Headless Management**: Fedora Server DVD or netinst with a Kickstart template, or the manual Anaconda install with static IP, Cockpit and Blivet-GUI partitioning
 
 All configurations use:
 - BTRFS with Snapper for snapshot management
@@ -55,13 +59,17 @@ All configurations use:
 
 ### Recommended Installation Media
 
-Download the official Fedora ISO for your edition:
+For the **Kickstart** method you need two USB drives:
 
+1. **Installation USB**: write the official Fedora ISO with [Fedora Media Writer](https://getfedora.org/mediawriter/) and boot in UEFI mode.
+   - Desktop: **[Fedora Everything netinst](https://fedoraproject.org/misc/#everything)**
+   - Server: **Fedora Server DVD**  or **Fedora Server netinst**.
+2. **Kickstart USB**: a FAT32 USB labelled `KS` containing the edited file from [`kickstart/`](kickstart/README.md).
+
+For the manual method you can use the Live images directly:
 - **[Fedora Workstation](https://getfedora.org/workstation/download/)** - GNOME desktop experience
 - **[Fedora KDE Plasma](https://getfedora.org/kde/download/)** - KDE Plasma desktop experience
 - **[Fedora Server](https://getfedora.org/server/download/)** - Headless / Cockpit-managed server
-
-Write the ISO to USB with [Fedora Media Writer](https://getfedora.org/mediawriter/) and boot in UEFI mode.
 
 ### Minimum Requirements
 
@@ -77,10 +85,10 @@ Write the ISO to USB with [Fedora Media Writer](https://getfedora.org/mediawrite
 
 ### Fedora Systems x86_64 UEFI
 
-| Guide | Edition | Desktop / Management |
-|-------|---------|----------------------|
-| [Desktop (Workstation + KDE)](guides/DESKTOP.md) | Workstation / KDE Plasma Spin | GNOME / KDE Plasma + Discover | 
-| [Server + Headless Management](guides/SERVER.md) | Fedora Server | Cockpit + SSH |
+| Edition | Desktop / Management | Method |
+|---------|----------------------|--------|
+| Desktop | GNOME / KDE Plasma + Discover | [Kickstart](guides/DESKTOP-KICKSTART.md) - [Manual](guides/DESKTOP-MANUAL.md) |
+| Server | Cockpit + SSH | [Kickstart](guides/SERVER-KICKSTART.md) - [Manual](guides/SERVER-MANUAL.md) |
 
 ## Key Features Explained
 
@@ -116,7 +124,7 @@ Automatic snapshot management with:
 - Configurable retention policies
 - Bootable snapshots accessible from GRUB
 
-This [plugin](https://github.com/JMarcosHP/snapper-plugin-dnf5) bridges the gap between Fedora and openSUSE's native snapshot integration, making rollbacks truly seamless. It is installed from [COPR](https://copr.fedorainfracloud.org/coprs/jmarcoshp/snapper-plugin-dnf5/) while the package goes through Fedora review.
+This new snapper [plugin](https://github.com/JMarcosHP/snapper-plugin-dnf5) bridges the gap between Fedora and openSUSE's native snapshot integration, making rollbacks truly seamless. It is installed from [COPR](https://copr.fedorainfracloud.org/coprs/jmarcoshp/snapper-plugin-dnf5/) while the package goes through Fedora review.
 For a detailed explanation about this plugin please [see](plugin-explanation.md).
 
 ### System-Rollback Utility
@@ -133,7 +141,7 @@ Unlike `snapper rollback`, which is deeply integrated with [SUSE's nested subvol
 
 ## Post-Installation automated script
 
-After completing your installation, a script is provided to finish the setup from the guide (Fstab, snapper config, grub-btrfs, DNF5 plugin, updatedb tuning):
+After the first boot, run the script to finish the setup (Snapper config, grub-btrfs, DNF5 plugin, updatedb tuning). In a Kickstart installation the script detects the `/var` and `fstab` tuning already applied and skips those steps:
 
 ```bash
 cd ~/Fedora-Indestructible/scripts
@@ -141,8 +149,13 @@ chmod +x first-boot-setup.sh
 sudo ./first-boot-setup.sh
 ```
 
-You can check the full command list in [Desktop](guides/DESKTOP.md#system-tuning) and [Server](guides/SERVER.md#system-tuning) guides.
+You can check the full command list in [Desktop manual](guides/DESKTOP-MANUAL.md#system-tuning) and [Server manual](guides/SERVER-MANUAL.md#system-tuning) guides.
 
+## About Kickstart / Templates
+
+Kickstart is a powerful tool for automating Fedora installations. It allows you to define your installation preferences in a configuration file, which can be used to perform unattended installations.
+
+Some templates in [`kickstart/`](kickstart/README.md) and examples are available to help you reduce installation time or mass-deploy multiple systems with the same configuration. Please [see](kickstart/README.md) for more details.
 
 ## Rolling Back Your System
 

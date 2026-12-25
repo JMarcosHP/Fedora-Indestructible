@@ -338,7 +338,7 @@ grep -E '^(enabled|snapper_config)' /etc/snapper-plugin-dnf5.conf
 systemctl status snapper-timeline.timer snapper-cleanup.timer
 ```
 
-- `snapper-plugin-dnf5` or `snapper.actions` missing → redo [DNF5 Plugin Setup](guides/DESKTOP.md#dnf5-plugin-setup) or `sudo dnf reinstall snapper-plugin-dnf5 -y`.
+- `snapper-plugin-dnf5` or `snapper.actions` missing → redo [DNF5 Plugin Setup](guides/DESKTOP-MANUAL.md#dnf5-plugin-setup) or `sudo dnf reinstall snapper-plugin-dnf5 -y`.
 - `enabled = false` or wrong `snapper_config` → edit `/etc/snapper-plugin-dnf5.conf`.
 - `libdnf5-plugin-actions` missing → `sudo dnf install libdnf5-plugin-actions -y`.
 

@@ -1,18 +1,20 @@
-# Fedora Indestructible: Desktop (Workstation + KDE)
+# Fedora Indestructible: Server manual installation (alternative)
 
-> *Your desktop should survive anything—even a broken update.*
+> *Maximum uptime, minimal fear—update your server with a safety net.*
 
 ## Table of Contents
 
 - [Introduction](#introduction)
 - [Prerequisites](#prerequisites)
 - [Disk Partitioning Scheme](#disk-partitioning-scheme)
-- [Installation Steps](#installation-steps)
+- [Manual installation steps](#manual-installation-steps)
   - [Initial Setup](#initial-setup)
+  - [Software and Network](#software-and-network)
   - [Disk Preparation](#disk-preparation)
   - [Partition Layout](#partition-layout)
   - [Subvolume Creation](#subvolume-creation)
   - [System Deployment](#system-deployment)
+  - [Label the Btrfs Partition](#label-the-btrfs-partition)
   - [First Boot](#first-boot)
   - [System Tuning](#system-tuning)
   - [Snapper Setup](#snapper-setup)
@@ -23,29 +25,30 @@
 
 ## Introduction
 
-This guide sets up Fedora Workstation or KDE Plasma Spin with a flat BTRFS subvolume layout, Snapper pre/post snapshots on every DNF5 and Discover transaction, and bootable snapshots via grub-btrfs.
+This guide sets up Fedora Server with Headless Management, static networking, and Cockpit, using the same flat BTRFS + Snapper + grub-btrfs stack as the desktop edition.
+
 
 This configuration is ideal for:
-- Desktop users who want to undo bad updates in minutes
-- Experimenting with drivers, kernels, and third-party repos
-- Systems where Discover / PackageKit applies updates graphically
-- Anyone who wants openSUSE-style rollbacks on vanilla Fedora
-
-**Note**: this is classic DNF Fedora, not an immutable OS, snapshots protect against software issues, not disk failure. Keep external backups.
+- Homelab and production servers managed via Cockpit / SSH
+- Systems where updates run via `dnf` or Cockpit's Software page
+- Servers where `/srv` and `/var` data must survive rollbacks
+- Anyone who wants openSUSE-style recovery on Fedora Server
 
 ## Prerequisites
 
-- **Installation Media**: Fedora Workstation or KDE Plasma ISO, booted in UEFI mode
+- **Installation Media**: Fedora Server DVD ISO, booted in UEFI mode
 - **System Type**: UEFI firmware
-- **Disk Space**: Minimum 30 GB (more recommended for `/home` and snapshots)
+- **Disk Space**: Minimum 30 GB (more for snapshots, and your specific server role)
 - **RAM**: 4 GB minimum, 8 GB+ recommended
-- **Internet Connection**: Required during installation
+- **Internet Connection**: Required during post-reboot setup
+
 
 ## Disk Partitioning Scheme
 
 | Partition | Label | Type | Format | Size | Mount Point |
 |-----------|-------|------|--------|------|-------------|
-| **EFI System Partition** | `ESP` | EFI System Partition | FAT32 / vfat | 1 GiB (or 1.0737 GB) | `/boot/efi` |
+| **EFI System Partition** | `ESP` | EFI System Partition | FAT32 / vfat | 1 GiB | `/boot/efi` |
+| **Swap** (optional) | `SWAP` | Swap | swap | As needed | - |
 | **System Partition** | `SYSTEM` | Linux Filesystem | BTRFS | Remaining space | - |
 
 **Subvolumes**:
@@ -65,120 +68,167 @@ This configuration is ideal for:
 - The downside: `snapper rollback` is deeply integrated with [SUSE's nested subvolume layout](https://rootco.de/2018-01-19-opensuse-btrfs-subvolumes/) and GRUB plugins. On Fedora it leaves bootloader entries inconsistent, but now we have better workarounds for snapper to have easy and flexible rollbacks, see [plugin explanation](../plugin-explanation.md).
 - No dedicated subvolume for `/root` mountpoint (root's home), RHEL design enforces `/root` as a mandatory directory inside `/`. Sources: [Bug 710388](https://bugzilla.redhat.com/show_bug.cgi?id=710388), [wayback machine](https://web.archive.org/web/20260928213401/https://bugzilla.redhat.com/show_bug.cgi?id=710388), [anaconda.conf](https://github.com/rhinstaller/anaconda/blob/7ad05432f13483177d1ff16cb4dd0addc072d6b7/data/anaconda.conf#L271).
 
-## Installation Steps
+
+## Manual installation steps
+
+This is the manual Anaconda walkthrough. Use it if you prefer doing each step by hand, need dual boot, need LUKS encryption, or want a custom layout. For the standard single-disk UEFI setup, [Kickstart](SERVER-KICKSTART.md) is the recommended method.
 
 ### Initial Setup
 
-Boot the Fedora ISO, and run Anaconda installer.
+Boot the Fedora Server ISO.
 
 #### 1. Set language and keyboard
 
-![Step 0](../screenshots/desktop/Step-0.png)
+![Server0](../screenshots/server/Server0.png)
+
+### Software and Network
+
+#### 2. Open Software Selection
+
+On the Installation Summary, go to **Software Selection**.
+
+![Server1](../screenshots/server/Server1.png)
+
+#### 3. Enable Headless Management
+
+Mark **Headless Management** and click Done.
+
+![Server2](../screenshots/server/Server2.png)
+
+#### 4. Configure network and hostname
+
+Go to **Network & Hostname**, configure a static IP, DNS servers, and hostname as needed, then Apply and Done.
+
+![Server3](../screenshots/server/Server3.png)
 
 ### Disk Preparation
 
-#### 2. Select destination disk
+#### 5. Open the storage editor
 
-Go to **Installation Destination** and select your disk.
+Go to **Installation Destination**, select the disk, choose **Advanced Custom (Blivet-GUI)**, click Done.
 
-![Step 1](../screenshots/desktop/Step-1.png)
+![Server4](../screenshots/server/Server4.png)
 
-#### 3. Open the storage editor
+#### 6. Create a new GPT table
 
-Select **"Launch storage editor"**
+Delete old partitions if needed, then create a fresh GPT partition table, if you want a dual-boot setup, skip this step.
 
-![Step 2](../screenshots/desktop/Step-2.png)
+![Server5](../screenshots/server/Server5.png)
 
-![Step 2.1](../screenshots/desktop/Step-2-1.png)
-
-#### 4. Create a new GPT table
-
-Delete old partitions if needed, then create a fresh **GPT** partition table, if you want a dual-boot setup, skip this step.
-
-![Step 3](../screenshots/desktop/Step-3.png)
-
-![Step 3.1](../screenshots/desktop/Step-3-1.png)
+![Server6](../screenshots/server/Server6.png)
 
 ### Partition Layout
 
-#### 5. Create the EFI partition
+#### 7. Create the EFI partition
 
 | Field | Value |
 |-------|-------|
-| Size | `1 GiB` (or 1.0737GB) |
+| Device type | Partition |
+| Size | `1 GiB` |
 | Filesystem | `EFI System Partition` |
-| Label | `ESP` |
+| Label | `ESP` (important) |
 | Mountpoint | `/boot/efi` |
 
-![Step 4](../screenshots/desktop/Step-4.png)
+![Server7](../screenshots/server/Server7.png)
 
-#### 6. Create the SYSTEM partition
+> Optional: create a swap partition now if desired, otherwise skip.
 
-Use all remaining space:
+#### 8. Create the system partition
 
 | Field | Value |
 |-------|-------|
-| Filesystem | `btrfs` |
-| Label | `SYSTEM` |
+| Device type | Partition |
+| Size | Remaining disk space |
+| Filesystem | `BTRFS` |
 | Mountpoint | leave blank |
 
-![Step 5](../screenshots/desktop/Step-5.png)
+![Server8](../screenshots/server/Server8.png)
 
 ### Subvolume Creation
 
-#### 7. Create subvolumes
+#### 9. Create subvolumes
 
-Inside the `SYSTEM` Btrfs volume, create:
+Click the **Btrfs volume** folder and the **+** button.
 
-| Subvolume | Mountpoint |
-|-----------|------------|
-| `root` | `/` |
-| `home` | `/home` |
-| `opt` | `/opt` |
-| `srv` | `/srv` |
-| `usr_local` | `/usr/local` |
-| `var` | `/var` |
+![Server9](../screenshots/server/Server9.png)
 
-![Step 6](../screenshots/desktop/Step-6.png)
+![Server10](../screenshots/server/Server10.png)
+
+Create the same six subvolumes as desktop (`root` → `/`, `home` → `/home`, `opt` → `/opt`, `srv` → `/srv`, `usr_local` → `/usr/local`, `var` → `/var`). Final layout should look like:
+
+![Server11](../screenshots/server/Server11.png)
 
 ### System Deployment
 
-#### 8. Return and continue
+#### 10. Confirm and set accounts
 
-Click **Return to installation**, then **Continue**.
+Click Done, accept the summary of changes.
 
-![Step 7](../screenshots/desktop/Step-7.png)
+![Server12](../screenshots/server/Server12.png)
 
-#### 9. Confirm and install
+Configure root and user accounts.
 
-Review the summary, accept changes, and wait for the installation to complete.
+![Server13](../screenshots/server/Server13.png)
 
-![Step 8](../screenshots/desktop/Step-8.png)
+![Server14](../screenshots/server/Server14.png)
 
-![Step 8.1](../screenshots/desktop/Step-8-1.png)
+#### 11. Begin installation
 
-![Step 8.2](../screenshots/desktop/Step-8-2.png)
+![Server15](../screenshots/server/Server15.png)
 
-![Step 8.3](../screenshots/desktop/Step-8-3.png)
+![Server16](../screenshots/server/Server16.png)
 
-Reboot into the new installed system.
+![Server17](../screenshots/server/Server17.png)
+
+After the installation completes, **do not reboot yet**.
+
+### Label the Btrfs Partition
+
+Because Blivet-GUI doesn't allow setting a Btrfs label, set it from a TTY:
+
+#### 12. Switch to TTY and label
+
+Press `Ctrl + Alt + F3`.
+
+![Server18](../screenshots/server/Server18.png)
+
+Find your OS device:
+
+```bash
+lsblk
+```
+
+![Server19](../screenshots/server/Server19.png)
+
+Unmount and label:
+
+```bash
+cd /mnt
+umount -l /mnt/sysroot
+umount -l /mnt/sysimage
+btrfs fi label /dev/sdX SYSTEM
+```
+
+Replace `/dev/sdX` with your Btrfs partition (e.g. `/dev/sda2`, `/dev/nvme0n1p2`).
+
+And check with `blkid` to see if the label is set correctly:
+
+![Server20](../screenshots/server/Server20.png)
+
+Return to the installer (`Ctrl + Alt + F1` or F6 depending on ISO) and reboot.
 
 ### First Boot
 
-#### 10. Boot and complete Plasma setup
+#### 13. Log in
 
-![First boot](../screenshots/desktop/First-boot.png)
-
-![Plasma setup](../screenshots/desktop/Plasma-user-setup.png)
-
-Complete the KDE first-run wizard (user, wifi, etc.).
+Boot the system and log into your user account (SSH, TTY or Cockpit).
 
 ### System Tuning
 
-#### 11. Install utilities and clone the repo
+#### 14. Install utilities and clone the repo
 
 ```bash
-sudo dnf install git snapper libdnf5-plugin-actions btrfs-assistant -y
+sudo dnf install git snapper libdnf5-plugin-actions -y
 ```
 
 ```bash
@@ -189,7 +239,7 @@ git clone https://github.com/JMarcosHP/Fedora-Indestructible
 
 > `scripts/first-boot-setup.sh` is provided as an automation entrypoint. Or you can run every command below manually.
 
-#### 12. Remount the Btrfs top-level
+#### 15. Remount the Btrfs top-level
 
 ```bash
 SYSTEM="$(sudo blkid -L SYSTEM)"
@@ -199,7 +249,7 @@ sudo mkdir -p /mnt/fedora
 sudo mount -o subvolid=5,noatime,nodiratime,space_cache=v2,compress=zstd:3 $SYSTEM /mnt/fedora
 ```
 
-#### 13. Disable COW for `/var`
+#### 16. Disable COW for `/var`
 
 `/var` holds logs, crash dumps, VMs, containers, databases, and flatpaks. Random writes and fragmentation suffer under COW + compression:
 
@@ -238,7 +288,7 @@ sudo umount -l /var && sudo mount -o subvolid=$VAR_ID,noatime,nodiratime,space_c
 
 Verify with `lsattr -d /mnt/fedora/var` (should show `C`).
 
-#### 14. Tune `fstab` with compression and space_cache
+#### 17. Tune `fstab` with compression and space_cache
 
 ```bash
 # Preserve header comments (excluding any swap line) and any swap entry
@@ -265,18 +315,16 @@ Then reload and verify:
 sudo systemctl daemon-reload
 sudo mount -av
 ```
-
 Note: `/var` intentionally has **no** `compress=zstd:3`.
 
-#### 15. Recompress with zstd
+#### 18. Recompress with zstd
 
 ```bash
 sudo btrfs filesystem defragment -r -v -czstd /mnt/fedora/{root,home,srv,opt,usr_local}
 cd ~/
 ```
 
-
-#### 16. Unhide the GRUB menu
+#### 19. Unhide the GRUB menu
 
 Fedora hides GRUB on single-OS installs, you need it to boot snapshots:
 
@@ -285,7 +333,7 @@ sudo grub2-editenv list
 sudo grub2-editenv - unset menu_auto_hide
 ```
 
-#### 17. Tune `updatedb`
+#### 20. Tune `updatedb`
 
 See `configuration/updatedb.conf`. Apply with:
 
@@ -297,7 +345,7 @@ This prunes `/.snapshots`, `/var/*` caches, and bind mounts so `locate` stays fa
 
 ### Snapper Setup
 
-#### 18. Create and tune the root config
+#### 21. Create and tune the root config
 
 ```bash
 sudo snapper -c root create-config /
@@ -330,7 +378,7 @@ sudo systemctl enable --now snapper-cleanup.timer
 
 ### GRUB-Btrfs Setup
 
-#### 19. Install grub-btrfs from COPR
+#### 22. Install grub-btrfs from COPR
 
 ```bash
 sudo dnf copr enable jmarcoshp/grub-btrfs -y
@@ -348,7 +396,7 @@ You can check the .spec source [here](https://github.com/JMarcosHP/fedora-builds
 
 ### DNF5 Plugin Setup
 
-#### 20. Install DNF5 snapshot plugin and rollback utility
+#### 23. Install DNF5 snapshot plugin and rollback utility
 
 The snapshot hooks are packaged as `snapper-plugin-dnf5`, available from COPR. If you previously installed the manual hook scripts from an older revision of this guide, remove them first so DNF5 does not load two hook sets:
 
@@ -367,13 +415,14 @@ sudo install -m 755 ~/Fedora-Indestructible/scripts/system-rollback /usr/local/b
 
 The plugin configuration lives at `/etc/snapper-plugin-dnf5.conf`. See [plugin explanation](../plugin-explanation.md) for details.
 
-#### 21. Unmount, restore SELinux, and reboot
+#### 24. Unmount, restore SELinux, and reboot
 
 ```bash
 sudo umount -R /mnt/fedora
 sudo setenforce 1
 sudo reboot
 ```
+
 
 ## Post-Installation
 
@@ -386,16 +435,18 @@ rpm -q snapper-plugin-dnf5
 ls -l /usr/share/dnf5/libdnf.plugins.conf.d/actions.d/snapper.actions /usr/local/bin/system-rollback
 ```
 
+Ensure Cockpit is reachable at `https://<server-ip>:9090` for the rollback tests.
+
 ## Final Notes
 
-You now have:
+You now have a headless Fedora Server with:
+- A fully operational server with cockpit management
 - Flat Btrfs layout with compression enabled
-- Snapper timeline + DNF5/Discover pre/post snapshots
-- Bootable snapshots in GRUB
+- Snapper + DNF5 pre/post snapshots
+- Bootable GRUB snapshots
 - `system-rollback` for safe full-system recovery
-- BTRFS Assistant for GUI snapshot management
 
-Next: test a rollback **now** while healthy, see [Rollback Guide](../rollbacks.md). Check the [troubleshooting section](../rollbacks.md#troubleshooting) if you find issues.
+Next: test a rollback with Cockpit + CLI, see [Rollback Guide](../rollbacks.md#server-cockpit--system-rollback). Check the [troubleshooting section](../rollbacks.md#troubleshooting) if you find issues.
 
 ---
 
