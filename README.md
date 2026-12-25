@@ -39,7 +39,7 @@ Whether you're experimenting with new software, performing risky upgrades, or si
 This repository provides two installation methods for each edition:
 
 - **Kickstart (recommended)**: automates partitioning, the six Btrfs subvolumes, `/var` NOCOW, `fstab` `zstd:3` tuning, packages, user and network from an edited template on a second USB drive.
-- **Manual (alternative)**: the Anaconda walkthrough, kept for dual boot, LUKS encryption, custom layouts or anyone who prefers to do every step by hand.
+- **Manual (alternative)**: the Anaconda walkthrough, kept for, anyone who prefers to do every step by hand.
 
 ### Desktop Systems (x86_64, UEFI)
 - **Workstation + KDE Plasma**: Fedora Everything netinst with a Kickstart template selecting the desktop environment, or the manual Anaconda install
