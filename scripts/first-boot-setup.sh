@@ -4,9 +4,25 @@
 # Covers DESKTOP guide steps 12-21 / SERVER guide steps 15-24:
 # Btrfs tuning, Snapper, grub-btrfs, DNF5 plugin.
 # Script steps are numbered 1-10 to match execution order.
-# Usage: sudo ./first-boot-setup.sh
+# Usage: sudo ./first-boot-setup.sh [--enroll-tpm2]
 
 set -euo pipefail
+
+ENROLL_TPM2=0
+for arg in "$@"; do
+    case "$arg" in
+        --enroll-tpm2) ENROLL_TPM2=1 ;;
+        -h|--help)
+            echo "Usage: sudo $0 [--enroll-tpm2]"
+            echo "  --enroll-tpm2  Enroll the root LUKS device in TPM2 (UNLOCK_MODE=tpm2 installs)."
+            exit 0
+            ;;
+        *)
+            echo "ERROR: unknown option: $arg (use --help)." >&2
+            exit 1
+            ;;
+    esac
+done
 
 # Must run as superuser.
 if [[ $EUID -ne 0 ]]; then
@@ -169,6 +185,38 @@ dnf copr enable jmarcoshp/snapper-plugin-dnf5 -y
 dnf check-update || true
 dnf install snapper-plugin-dnf5 -y
 install -m 755 "$ROLLBACK_SRC" /usr/local/bin/system-rollback
+
+# Optional TPM2 enrollment for UNLOCK_MODE=tpm2 installs.
+if (( ENROLL_TPM2 )); then
+    echo "==> [TPM2] Enroll root LUKS device"
+    # tpm2-tools for TPM2 utilities; systemd-udev provides systemd-cryptenroll.
+    dnf install -y tpm2-tools systemd-udev
+    command -v systemd-cryptenroll >/dev/null || {
+        echo "ERROR: systemd-cryptenroll not found." >&2
+        exit 1
+    }
+    ROOT_SRC="$(findmnt -n -v -o SOURCE /)"
+    if ! cryptsetup status "$ROOT_SRC" >/dev/null 2>&1; then
+        echo "ERROR: root is not on an active LUKS device." >&2
+        exit 1
+    fi
+    LUKS_DEV="$(LC_ALL=C cryptsetup status "$ROOT_SRC" | awk '$1 == "device:" {print $2; exit}')"
+    [[ -b "$LUKS_DEV" ]] || {
+        echo "ERROR: could not find backing LUKS device for $ROOT_SRC." >&2
+        exit 1
+    }
+    LUKS_UUID="$(cryptsetup luksUUID "$LUKS_DEV")"
+    if ! grep -Eq "^[^#].*UUID=${LUKS_UUID} .*tpm2-device" /etc/crypttab; then
+        echo "ERROR: /etc/crypttab lacks a tpm2-device entry for $LUKS_UUID (use UNLOCK_MODE=tpm2 in the kickstart)." >&2
+        exit 1
+    fi
+    [[ -e /dev/tpmrm0 || -e /dev/tpm0 ]] || {
+        echo "ERROR: no TPM2 device found." >&2
+        exit 1
+    }
+    echo "==> Enter the current LUKS passphrase when systemd-cryptenroll asks"
+    systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto "$LUKS_DEV"
+fi
 
 # Step 21: cleanup, restore SELinux, reboot with countdown.
 step "10" "Unmount and reboot"
