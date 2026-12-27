@@ -36,13 +36,14 @@ Whether you're experimenting with new software, performing risky upgrades, or si
 
 ## Installation variants
 
-This repository provides two installation methods for each edition:
+This repository provides two installation methods for each edition, plus a LUKS2 full disk encryption kickstart variant for desktop:
 
 - **Kickstart (recommended)**: automates partitioning, the six Btrfs subvolumes, `/var` NOCOW, `fstab` `zstd:3` tuning, packages, user and network from an edited template on a second USB drive.
 - **Manual (alternative)**: the Anaconda walkthrough, kept for, anyone who prefers to do every step by hand.
 
 ### Desktop Systems (x86_64, UEFI)
 - **Workstation + KDE Plasma**: Fedora Everything netinst with a Kickstart template selecting the desktop environment, or the manual Anaconda install
+- **Full Disk Encryption (Kickstart only)**: the Desktop Kickstart with full-disk LUKS2 encryption, selectable unlock modes (keyfile, passphrase, TPM2, or TPM2 with keyfile fallback), with optional encrypted swap and hibernation (currently only supports pbkdf2 key derivation, not Argon2id). [See](guides/DESKTOP-LUKS.md) for details.
 
 ### Server Systems (x86_64, UEFI)
 - **Fedora Server + Headless Management**: Fedora Server DVD or netinst with a Kickstart template, or the manual Anaconda install with static IP, Cockpit and Blivet-GUI partitioning
@@ -88,6 +89,7 @@ For the manual method you can use the Live images directly:
 | Edition | Desktop / Management | Method |
 |---------|----------------------|--------|
 | Desktop | GNOME / KDE Plasma + Discover | [Kickstart](guides/DESKTOP-KICKSTART.md) - [Manual](guides/DESKTOP-MANUAL.md) |
+| Desktop (FDE) | GNOME / KDE Plasma + Discover | [Kickstart](guides/DESKTOP-LUKS.md) |
 | Server | Cockpit + SSH | [Kickstart](guides/SERVER-KICKSTART.md) - [Manual](guides/SERVER-MANUAL.md) |
 
 ## Key Features Explained

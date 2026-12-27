@@ -14,7 +14,7 @@ for arg in "$@"; do
         --enroll-tpm2) ENROLL_TPM2=1 ;;
         -h|--help)
             echo "Usage: sudo $0 [--enroll-tpm2]"
-            echo "  --enroll-tpm2  Enroll the root LUKS device in TPM2 (UNLOCK_MODE=tpm2 installs)."
+            echo "  --enroll-tpm2  Enroll the root LUKS device in TPM2 (adds tpm2-device to crypttab when missing)."
             exit 0
             ;;
         *)
@@ -186,7 +186,7 @@ dnf check-update || true
 dnf install snapper-plugin-dnf5 -y
 install -m 755 "$ROLLBACK_SRC" /usr/local/bin/system-rollback
 
-# Optional TPM2 enrollment for UNLOCK_MODE=tpm2 installs.
+# Optional TPM2 enrollment; also adds tpm2-device to passphrase/keyfile installs.
 if (( ENROLL_TPM2 )); then
     echo "==> [TPM2] Enroll root LUKS device"
     # tpm2-tools for TPM2 utilities; systemd-udev provides systemd-cryptenroll.
@@ -206,16 +206,26 @@ if (( ENROLL_TPM2 )); then
         exit 1
     }
     LUKS_UUID="$(cryptsetup luksUUID "$LUKS_DEV")"
-    if ! grep -Eq "^[^#].*UUID=${LUKS_UUID} .*tpm2-device" /etc/crypttab; then
-        echo "ERROR: /etc/crypttab lacks a tpm2-device entry for $LUKS_UUID (use UNLOCK_MODE=tpm2 in the kickstart)." >&2
+    grep -Eq "^[^#].*UUID=${LUKS_UUID}[[:space:]]" /etc/crypttab || {
+        echo "ERROR: no crypttab entry for root LUKS device $LUKS_UUID." >&2
         exit 1
-    fi
+    }
     [[ -e /dev/tpmrm0 || -e /dev/tpm0 ]] || {
         echo "ERROR: no TPM2 device found." >&2
         exit 1
     }
     echo "==> Enter the current LUKS passphrase when systemd-cryptenroll asks"
     systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto "$LUKS_DEV"
+    # Add TPM2 to the initramfs unlock path when the install mode did not (passphrase/keyfile).
+    if ! grep -Eq "^[^#].*UUID=${LUKS_UUID} .*tpm2-device" /etc/crypttab; then
+        sed -i -E "/^[^#].*UUID=${LUKS_UUID}[[:space:]]/ s/(luks[^[:space:]]*)$/\1,tpm2-device=auto/" /etc/crypttab
+    fi
+    DRACUT_CONF=/etc/dracut.conf.d/90-luks.conf
+    if ! grep -q 'tpm2-tss' "$DRACUT_CONF" 2>/dev/null; then
+        [[ -f "$DRACUT_CONF" ]] || printf '%s\n' 'add_dracutmodules+=" crypt "' > "$DRACUT_CONF"
+        echo 'add_dracutmodules+=" tpm2-tss "' >> "$DRACUT_CONF"
+    fi
+    dracut --force --regenerate-all
 fi
 
 # Step 21: cleanup, restore SELinux, reboot with countdown.

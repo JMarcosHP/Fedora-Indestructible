@@ -83,8 +83,16 @@ If the system is unhealthy, reboot, open the **grub-btrfs submenu**, and boot th
 
 **3. Find the snapshot number**
 
+On a normal boot:
+
 ```bash
 snapper -c root ls
+```
+
+If you booted a snapshot from GRUB, skip `snapper ls`: it fails with `IO Error (.snapshots is not a btrfs subvolume).` because the snapshot's `/.snapshots` is not a real subvolume (encrypted or not). Use the snapshot number shown in the GRUB entry instead, or read it from the kernel command line:
+
+```bash
+grep -o 'subvol=root/.snapshots/[0-9]*' /proc/cmdline
 ```
 
 **4. Roll back**
@@ -267,7 +275,7 @@ sudo system-rollback <ID>
 sudo reboot
 ```
 
-Or boot the snapshot via grub-btrfs first, then run `system-rollback`.
+Or boot the snapshot via grub-btrfs first, then run `system-rollback <ID>` using the snapshot number from the GRUB entry (`snapper ls` does not work from a booted snapshot).
 
 **4. Verify in Cockpit or CLI**
 
@@ -361,6 +369,14 @@ sudo grub2-editenv list
 sudo grub2-editenv - unset menu_auto_hide
 grep GRUB_TIMEOUT /etc/default/grub
 ```
+
+### `error: ... loadenv.c:... sparse file not allowed` at boot
+
+A brief `loadenv.c:216: sparse file not allowed` message right before the GRUB menu is harmless. `/boot` lives inside Btrfs (and, with LUKS, inside the encrypted volume), and GRUB's read-only Btrfs driver cannot update `/boot/grub2/grubenv`; the message comes from GRUB's `loadenv` trying to write boot-status state there. It is cosmetic and does not affect booting or `grub-btrfs` snapshots. The first-boot script already runs `grub2-editenv - unset menu_auto_hide`, so the GRUB menu stays visible regardless of `grubenv`.
+
+### `snapper` fails with `IO Error (.snapshots is not a btrfs subvolume)` after booting a snapshot
+
+Expected when booted from a GRUB snapshot, with or without LUKS. The snapshot does not contain the nested `root/.snapshots` subvolume, so `snapper -c root ls` cannot see Snapper's metadata from that boot. Read the snapshot ID from the GRUB entry (or `grep -o 'subvol=root/.snapshots/[0-9]*' /proc/cmdline`) and run `sudo system-rollback <ID>` directly. Reboot back into the normal system to use `snapper` again.
 
 ### Failed/incorrect rollback with `system-rollback`
 

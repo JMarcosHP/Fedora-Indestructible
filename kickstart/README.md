@@ -5,8 +5,10 @@
 |------|-----|
 | `desktop-kickstart.ks` | Real Desktop template for the two-USB method in the Desktop guide |
 | `server-kickstart.ks` | Real Server template for the two-USB method in the Server guide |
+| `desktop-luks-kickstart.ks` | Real Desktop LUKS2 template; see the [Desktop LUKS guide](../guides/DESKTOP-LUKS.md) |
 | `desktop-kickstart-example.ks` | Desktop example, can be deployed on VM for testing purposes |
-| `server-kickstart-example.ks` | Sercer example, can be deployed on VM for testing purposes |
+| `server-kickstart-example.ks` | Server example, can be deployed on VM for testing purposes |
+| `desktop-luks-kickstart-example.ks` | Desktop LUKS2 example (TPM2 + hibernation by default) for VM testing |
 
 ## Test in a libvirt/QEMU VM
 
@@ -84,6 +86,11 @@ Boot from the install ISO, press `e` on the GRUB entry, append
 `inst.ks=hd:LABEL=KS:/desktop-kickstart.ks` (or `server-kickstart.ks`) to
 the `linux` line and boot with `Ctrl-X`. The default libvirt NAT network
 gives the guest DHCP, which matches the examples.
+
+For hibernation tests with the LUKS example, enable S4 in the domain
+(`<suspend-to-disk enabled='yes'/>`) and use plain `virtio-vga` rather than
+VirGL (`virtio-vga-gl`); the virtio GPU driver rejects S4 when VirGL is
+enabled.
 
 ## Validate before use:
 
