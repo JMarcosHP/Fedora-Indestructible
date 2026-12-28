@@ -6,14 +6,23 @@
 
 - [Introduction](#introduction)
 - [Prerequisites](#prerequisites)
-- [Disk Layout and Partitioning Scheme Created by Kickstart](#disk-layout-and-partitioning-scheme-created-by-kickstart)
-  - [And this BTRFS Layout:](#and-this-btrfs-layout)
+- [Disk Partitioning Scheme Created by Kickstart](#disk-partitioning-scheme-created-by-kickstart)
+  - [BTRFS Subvolume Layout:](#btrfs-subvolume-layout)
   - [Encryption and Unlock Modes](#encryption-and-unlock-modes)
   - [Encrypted Swap and Hibernation](#encrypted-swap-and-hibernation)
 - [Installation steps](#installation-steps)
   - [Prepare the installation USB](#prepare-the-installation-usb)
   - [Prepare the kickstart USB](#prepare-the-kickstart-usb)
   - [Edit the kickstart template](#edit-the-kickstart-template)
+    - [Replace the markers](#3-replace-the-markers)
+    - [Find the target disk](#find-the-target-disk)
+    - [LUKS passphrase](#luks-passphrase)
+    - [Unlock mode](#unlock-mode)
+    - [Optional swap partition and hibernation](#optional-swap-partition-and-hibernation)
+    - [Network configuration](#network-configuration)
+    - [Accounts, language, keyboard and SSH key](#accounts-language-keyboard-and-ssh-key)
+    - [Desktop environment](#desktop-environment)
+    - [Validate and copy the kickstart](#validate-and-copy-the-kickstart)
   - [Boot and load the kickstart](#boot-and-load-the-kickstart)
   - [Automated installation and first boot](#automated-installation-and-first-boot)
   - [Finish the setup](#finish-the-setup)
@@ -23,6 +32,10 @@
   - [Back up the LUKS headers](#back-up-the-luks-headers)
   - [Change the LUKS passphrase](#change-the-luks-passphrase)
 - [Maintenance and Troubleshooting](#maintenance-and-troubleshooting)
+  - [`grub2-efi-x64` updates erase `cryptomount`](#grub2-efi-x64-updates-erase-cryptomount)
+  - [GRUB rejects the LUKS passphrase](#grub-rejects-the-luks-passphrase)
+  - [Hibernation fails or does not resume](#hibernation-fails-or-does-not-resume)
+  - [TPM2 no longer unlocks root](#tpm2-no-longer-unlocks-root)
 - [Final Notes](#final-notes)
 
 ## Introduction
@@ -54,14 +67,14 @@ The LUKS passphrase lives in plaintext in the Kickstart file (`LUKS_PASSPHRASE`)
 - **LUKS passphrase**: At least 12 characters, no single quotes, and separate from the user login password
 - **Hibernation**: Requires the optional swap partition with at least RAM + 1 GiB and Secure Boot disabled
 
-## Disk Layout and Partitioning Scheme Created by Kickstart
+## Disk Partitioning Scheme Created by Kickstart
 
 All the templates create a single-disk GPT partitioning scheme with:
 
 | Partition | Label | Type | Format | Size | Mount Point |
 |-----------|-------|------|--------|------|-------------|
 | **EFI System Partition** | `ESP` | EFI System Partition | FAT32 / vfat | 1 GiB (or 1.0737 GB) | `/boot/efi` |
-| **Optional Swap Partition** | `SWAP` | Linux swap (inside LUKS2) | LUKS2 container with swap | `REPLACE_SWAP_SIZE` MiB (RAM + 1 GiB or more to hibernate) | - |
+| **Swap Partition** (optional) | `SWAP` | Linux swap (inside LUKS2) | LUKS2 container with swap | As needed | - |
 | **System Partition** | `SYSTEM` | Linux Filesystem (inside LUKS2) | LUKS2 container with BTRFS | Remaining space | - |
 
 **Notes:**
@@ -69,7 +82,7 @@ All the templates create a single-disk GPT partitioning scheme with:
 - The template assumes a single swap partition. The swap partition is optional; when present it is converted to LUKS2 and unlocked with the keyfile, keeping its filesystem UUID so `fstab` stays valid.
 - Labels `ESP` and `SYSTEM` are **mandatory**, post-install commands use `blkid -L ESP` / `blkid -L SYSTEM`.
 
-### And this BTRFS Layout:
+### BTRFS Subvolume Layout:
 
 | Subvolume | Mountpoint | Purpose |
 |-----------|------------|---------|
@@ -118,7 +131,7 @@ Uncomment it and set `REPLACE_SWAP_SIZE` in MiB if you want disk swap. Every swa
 `SWAP_MODE` controls hibernation:
 
 - **`encrypted` (default)**: swap is unlocked silently in the initramfs with the keyfile and used as ordinary swap. No `resume=` is configured.
-- **`hibernate`**: use it only together with the swap partition line, sized at least **RAM + 1 GiB**. When swap exists, the installer aborts with a readable MiB error if the partition is smaller. It adds the swap LUKS UUID to the kernel command line, sets `resume=UUID=<swap filesystem UUID>`, and includes the `resume` dracut module so the initramfs unlocks swap early and resumes from it. Without a swap partition no resume configuration is generated.
+- **`hibernate`**: use it only together with the swap partition line, sized at least **RAM + 1 GiB**. When swap exists, the installer aborts with a readable MiB error if the partition is smaller. It adds the swap LUKS UUID to the kernel command line, sets `resume=UUID=<swap filesystem UUID>`, and regenerates the initramfs so dracut includes the `resume` module automatically from `resume=` and the initramfs unlocks swap early and resumes from it. Without a swap partition no resume configuration is generated.
 
 Hibernation requires **Secure Boot disabled**: kernel lockdown blocks hibernation while Secure Boot is active. The Kickstart checks swap size but does not check or change the Secure Boot state.
 
@@ -148,7 +161,7 @@ sudo mount /dev/sdX1 /mnt/ks
 
 ### Edit the kickstart template
 
-#### 3. Replace the markers and select the desktop environment
+#### 3. Replace the markers
 
 First of all, clone this repository and change to the `kickstart` directory:
 
@@ -181,6 +194,8 @@ Replace the markers:
 
 > **Warning:** The kickstart method ERASES the disk specified in the kickstart file. It is recommended to first double-check and to be careful when declaring the disk device in the file.
 
+#### Find the target disk
+
 Find the exact target disk first. This lists one line per whole disk with its size and model; take the rightmost parameter (`ID-LINK`) of the target disk and complete the path: `REPLACE_DISK=/dev/disk/by-id/<ID-LINK>`. Never use a `usb-...` entry: those are the installation sticks.
 
 ```bash
@@ -195,11 +210,17 @@ lsblk -dno SIZE,MODEL,ID-LINK | awk 'NF>1'
 
 For example, the first disk above, `REPLACE_DISK` becomes `/dev/disk/by-id/wwn-0x50014ee267c182e9`.
 
-**LUKS passphrase.** Replace `REPLACE_LUKS_PASSPHRASE` with a passphrase of at least 12 characters, single-quoted. It is stored in plaintext in the kickstart file: keep the `KS` USB private and delete the file after deployment. Do not reuse the user login password.
+#### LUKS passphrase
 
-**Unlock mode.** In the `%pre` section, just uncomment only one `#` option. Choose `keyfile`, `passphrase`, `tpm2`, or `tpm2+keyfile`; see [Encryption and Unlock Modes](#encryption-and-unlock-modes) for the behavior of each mode.
+Replace `REPLACE_LUKS_PASSPHRASE` with a passphrase of at least 12 characters, single-quoted. It is stored in plaintext in the kickstart file: keep the `KS` USB private and delete the file after deployment. Do not reuse the user login password.
 
-**Optional swap partition and hibernation.** The template ships one commented-out line before the `SYSTEM` partition. Uncomment it and set `REPLACE_SWAP_SIZE` to the size in MiB (for example `8192` for 8 GiB; use at least your RAM size plus 1 GiB if you plan to hibernate) if you want a dedicated swap partition, and leave it commented otherwise:
+#### Unlock mode
+
+In the `%pre` section, just uncomment only one `#` option. Choose `keyfile`, `passphrase`, `tpm2`, or `tpm2+keyfile`; see [Encryption and Unlock Modes](#encryption-and-unlock-modes) for the behavior of each mode.
+
+#### Optional swap partition and hibernation
+
+The template ships one commented-out line before the `SYSTEM` partition. Uncomment it and set `REPLACE_SWAP_SIZE` to the size in MiB (for example `8192` for 8 GiB; use at least your RAM size plus 1 GiB if you plan to hibernate) if you want a dedicated swap partition, and leave it commented otherwise:
 
 ```ks
 part swap --fstype=swap --label=SWAP --size=8192 --ondisk=REPLACE_DISK
@@ -209,13 +230,17 @@ The `SYSTEM` partition grows into whatever space remains, so the swap partition 
 
 To enable hibernation, uncomment `SWAP_MODE=hibernate` in `%pre` and size the swap partition to at least RAM + 1 GiB. Hibernation requires Secure Boot disabled; see [Encrypted Swap and Hibernation](#encrypted-swap-and-hibernation).
 
+#### Network configuration
+
 The template uses DHCP by default. If you need a static IP, comment the DHCP `network` line and uncomment the static alternative with your values. For example:
 
 ```bash
 network --bootproto=static --device=enp42s0 --ip=192.168.1.3 --netmask=255.255.255.0 --gateway=192.168.1.254 --nameserver=8.8.8.8 --hostname=PC-Gamer --activate
 ```
 
-**Accounts, language, keyboard and SSH key.** The template already contains these lines; edit their values while the file is open:
+#### Accounts, language, keyboard and SSH key
+
+The template already contains these lines; edit their values while the file is open:
 
 - **Root account (locked by default).** `rootpw --lock` leaves root without a password; you administer the system through the wheel user. To unlock root with a password instead, replace that line with `rootpw --iscrypted <HASH>` using a hash generated below (add `--allow-ssh` only if remote root password login is really needed). For key-only root access, keep `rootpw --lock` and add an `sshkey --username=root` line (see SSH key below).
 - **User creation and password.** The `user` line creates your administrator (`--groups=wheel`). Generate its password hash interactively so it never lands in shell history, and paste the `$6$...` result into `--password=`, keeping `--iscrypted`:
@@ -224,7 +249,7 @@ network --bootproto=static --device=enp42s0 --ip=192.168.1.3 --netmask=255.255.2
 openssl passwd -6
 ```
 
-  Replace `REPLACE_GECOS` with your full name (keep the quotes if it has spaces). Optional extras on the same line: `--shell=/bin/zsh`, `--uid=<id>`.
+Replace `REPLACE_GECOS` with your full name (keep the quotes if it has spaces). Optional extras on the same line: `--shell=/bin/zsh`, `--uid=<id>`.
 - **Language, keyboard layout and timezone.** Replace the `lang`, `keyboard` and `timezone` lines with your values; `--vckeymap` (console) and `--xlayouts` (graphical) must name the same layout. Browse the valid values with `localectl list-locales`, `localectl list-keymaps` and `timedatectl list-timezones`:
 
 ```ks
@@ -235,12 +260,16 @@ timezone Europe/Madrid --utc
 
 - **SSH public key (optional).** Uncomment the `sshkey` line and paste the full contents of your public key file (`cat ~/.ssh/id_ed25519.pub`, one line, inside the quotes). If you do not have a key pair yet, create one with `ssh-keygen -t ed25519`. Repeat the `sshkey` line per key or user. Never put a private key in the kickstart file.
 
+#### Desktop environment
+
 In `%packages`, uncomment exactly one environment matching the desktop you want:
 
 ```ks
 #@^workstation-product-environment # AKA GNOME Desktop
 #@^kde-desktop-environment
 ```
+
+#### Validate and copy the kickstart
 
 Validate the file before using it, then copy it to the root of the `KS` USB and unmount it:
 
@@ -287,7 +316,6 @@ If `%pre` or `%pre-install` stops the install, read the installer logs in the in
 #### 6. Boot the installed system
 
 Boot the new system and enter the LUKS passphrase at the GRUB prompt. The initramfs then follows the configured unlock mode. Log in with the user and password defined in the kickstart file and complete any desktop welcome wizard if it appears.
-
 
 ![Plasma welcome setup](../screenshots/kickstart/desktop-firstboot-setup1.png)
 

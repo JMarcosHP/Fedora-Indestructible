@@ -4,17 +4,20 @@
 # Covers DESKTOP guide steps 12-21 / SERVER guide steps 15-24:
 # Btrfs tuning, Snapper, grub-btrfs, DNF5 plugin.
 # Script steps are numbered 1-10 to match execution order.
-# Usage: sudo ./first-boot-setup.sh [--enroll-tpm2]
+# Usage: sudo ./first-boot-setup.sh [--enroll-tpm2] [--enable-hibernation]
 
 set -euo pipefail
 
 ENROLL_TPM2=0
+ENABLE_HIBERNATION=0
 for arg in "$@"; do
     case "$arg" in
         --enroll-tpm2) ENROLL_TPM2=1 ;;
+        --enable-hibernation) ENABLE_HIBERNATION=1 ;;
         -h|--help)
-            echo "Usage: sudo $0 [--enroll-tpm2]"
-            echo "  --enroll-tpm2  Enroll the root LUKS device in TPM2 (adds tpm2-device to crypttab when missing)."
+            echo "Usage: sudo $0 [--enroll-tpm2] [--enable-hibernation]"
+            echo "  --enroll-tpm2          Enroll the root LUKS device in TPM2 (adds tpm2-device to crypttab when missing)."
+            echo "  --enable-hibernation   Configure resume= on a plain swap partition (requires RAM + 1 GiB)."
             exit 0
             ;;
         *)
@@ -139,6 +142,55 @@ step "5" "Unhide GRUB menu"
 grub2-editenv list
 grub2-editenv - unset menu_auto_hide
 
+# Optional desktop hibernation on a plain swap partition.
+if (( ENABLE_HIBERNATION )); then
+    echo "==> [Hibernation] Configure resume from swap"
+    SWAP_DEV="$(findmnt --fstab --evaluate -n -t swap -o SOURCE | head -n1 || true)"
+    if [[ -z "$SWAP_DEV" ]]; then
+        SWAP_DEV="$(blkid -t LABEL=SWAP -o device | head -n1 || true)"
+    fi
+    [[ -n "$SWAP_DEV" ]] || {
+        echo "ERROR: no swap partition found in /etc/fstab or labelled SWAP." >&2
+        exit 1
+    }
+    if [[ "$(lsblk -no TYPE "$SWAP_DEV" | head -n1)" == "crypt" ||
+          "$(lsblk -no FSTYPE "$SWAP_DEV" | head -n1)" == "crypto_LUKS" ]] ||
+       { command -v cryptsetup >/dev/null && cryptsetup isLuks "$SWAP_DEV" >/dev/null 2>&1; }; then
+        echo "ERROR: swap is encrypted; use SWAP_MODE=hibernate in the LUKS kickstart." >&2
+        exit 1
+    fi
+    SWAP_BYTES="$(lsblk -b -n -d -o SIZE "$SWAP_DEV")"
+    MEM_BYTES="$(awk '/^MemTotal:/ {print $2 * 1024}' /proc/meminfo)"
+    REQUIRED_BYTES=$(( MEM_BYTES + 1073741824 ))
+    if (( SWAP_BYTES < REQUIRED_BYTES )); then
+        SWAP_MIB=$(( (SWAP_BYTES + 1048575) / 1048576 ))
+        REQUIRED_MIB=$(( (REQUIRED_BYTES + 1048575) / 1048576 ))
+        echo "ERROR: hibernation requires swap >= RAM + 1 GiB (swap ${SWAP_MIB} MiB < required ${REQUIRED_MIB} MiB)." >&2
+        exit 1
+    fi
+    SB_VAR="$(find /sys/firmware/efi/efivars -maxdepth 1 -name 'SecureBoot-*' 2>/dev/null | head -n1 || true)"
+    if [[ -n "$SB_VAR" ]]; then
+        SB_VAL="$(od -An -t u1 -j 4 -N 1 "$SB_VAR" 2>/dev/null | tr -d ' ' || true)"
+        if [[ "$SB_VAL" == "1" ]]; then
+            echo "WARNING: Secure Boot is enabled; hibernation will not work until it is disabled." >&2
+        fi
+    fi
+    SWAP_UUID="$(blkid -c /dev/null -s UUID -o value "$SWAP_DEV")"
+    [[ -n "$SWAP_UUID" ]] || {
+        echo "ERROR: could not read swap filesystem UUID." >&2
+        exit 1
+    }
+    RESUME_ARGS="resume=UUID=$SWAP_UUID"
+    sed -Ei '/^GRUB_CMDLINE_LINUX=/ s/ ?resume=[^ "]+//g' /etc/default/grub
+    sed -i "/^GRUB_CMDLINE_LINUX=/ s|\"\$| $RESUME_ARGS\"|" /etc/default/grub
+    if [[ -f /etc/kernel/cmdline ]]; then
+        sed -Ei 's/ ?resume=[^ ]+//g' /etc/kernel/cmdline
+        sed -i "s|\$| $RESUME_ARGS|" /etc/kernel/cmdline
+    fi
+    dracut --force --regenerate-all
+    grub2-mkconfig -o /boot/grub2/grub.cfg
+fi
+
 # Step 17: keep locate fast on Btrfs (skip snapshots and bind mounts).
 step "6" "Tune updatedb"
 cp "$UPDATEDB_SRC" /etc/updatedb.conf
@@ -164,6 +216,8 @@ snapper -c root set-config \
     TIMELINE_LIMIT_YEARLY=0 \
     EMPTY_PRE_POST_CLEANUP=yes \
     EMPTY_PRE_POST_MIN_AGE=3600
+# /.snapshots created while permissive stays unlabeled_t; relabel or snapperd_t cannot write after enforcing.
+restorecon -v /.snapshots
 systemctl disable snapper-boot.timer
 systemctl enable --now snapper-timeline.timer
 systemctl enable --now snapper-cleanup.timer

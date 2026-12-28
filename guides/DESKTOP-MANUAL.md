@@ -16,6 +16,7 @@
   - [System Deployment](#system-deployment)
   - [First Boot](#first-boot)
   - [System Tuning](#system-tuning)
+    - [Optional hibernation](#optional-hibernation)
   - [Snapper Setup](#snapper-setup)
   - [GRUB-Btrfs Setup](#grub-btrfs-setup)
   - [DNF5 Plugin Setup](#dnf5-plugin-setup)
@@ -41,12 +42,14 @@ This configuration is ideal for:
 - **Disk Space**: Minimum 30 GB (more recommended for `/home` and snapshots)
 - **RAM**: 4 GB minimum, 8 GB+ recommended
 - **Internet Connection**: Required during post-reboot setup
+- **Hibernation (optional)**: Requires a swap partition of at least RAM + 1 GiB and Secure Boot disabled
 
 ## Disk Partitioning Scheme
 
 | Partition | Label | Type | Format | Size | Mount Point |
 |-----------|-------|------|--------|------|-------------|
 | **EFI System Partition** | `ESP` | EFI System Partition | FAT32 / vfat | 1 GiB (or 1.0737 GB) | `/boot/efi` |
+| **Swap Partition** (optional) | `SWAP` | Linux swap | swap | As needed | - |
 | **System Partition** | `SYSTEM` | Linux Filesystem | BTRFS | Remaining space | - |
 
 ### Layout:
@@ -65,7 +68,6 @@ This configuration is ideal for:
 - Unlike Debian or Arch, Fedora no longer needs `/var` split into multiple subvolumes. Since Fedora 36 the RPM database lives in `/usr/lib/sysimage/rpm` (with `/var/lib/rpm` as a symlink). Source: [RelocateRPMToUsr](https://fedoraproject.org/wiki/Changes/RelocateRPMToUsr). This allows boot-to-snapshot and transactional-style recovery.
 - The downside: `snapper rollback` is deeply integrated with [SUSE's nested subvolume layout](https://rootco.de/2018-01-19-opensuse-btrfs-subvolumes/) and GRUB plugins. On Fedora it leaves bootloader entries inconsistent, but now we have better workarounds for snapper to have easy and flexible rollbacks, see [plugin explanation](../plugin-explanation.md).
 - No dedicated subvolume for `/root` mountpoint (root's home), RHEL design enforces `/root` as a mandatory directory inside `/`. Sources: [Bug 710388](https://bugzilla.redhat.com/show_bug.cgi?id=710388), [wayback machine](https://web.archive.org/web/20260928213401/https://bugzilla.redhat.com/show_bug.cgi?id=710388), [anaconda.conf](https://github.com/rhinstaller/anaconda/blob/7ad05432f13483177d1ff16cb4dd0addc072d6b7/data/anaconda.conf#L271).
-
 
 ## Manual installation steps
 
@@ -117,6 +119,8 @@ Delete old partitions if needed, then create a fresh **GPT** partition table, if
 ![Step 4](../screenshots/desktop/Step-4.png)
 
 #### 6. Create the SYSTEM partition
+
+> **Optional swap for hibernation:** Before creating `SYSTEM`, create a swap partition labelled `SWAP` and sized at least RAM + 1 GiB, then give `SYSTEM` the remaining space. Hibernation requires Secure Boot disabled.
 
 Use all remaining space:
 
@@ -279,7 +283,6 @@ sudo btrfs filesystem defragment -r -v -czstd /mnt/fedora/{root,home,srv,opt,usr
 cd ~/
 ```
 
-
 #### 16. Unhide the GRUB menu
 
 Fedora hides GRUB on single-OS installs, you need it to boot snapshots:
@@ -287,6 +290,39 @@ Fedora hides GRUB on single-OS installs, you need it to boot snapshots:
 ```bash
 sudo grub2-editenv list
 sudo grub2-editenv - unset menu_auto_hide
+```
+
+#### Optional hibernation
+
+If you created the optional swap partition and want hibernation, add it to the kernel command line and regenerate the initramfs. Hibernation requires Secure Boot disabled and swap of at least RAM + 1 GiB. If you use `first-boot-setup.sh` as the automation entrypoint, run it with `--enable-hibernation` instead of applying this section manually:
+
+```bash
+SWAP_DEV="$(findmnt --fstab --evaluate -n -t swap -o SOURCE | head -n1 || true)"
+if [[ -z "$SWAP_DEV" ]]; then
+    SWAP_DEV="$(sudo blkid -t LABEL=SWAP -o device | head -n1 || true)"
+fi
+[[ -n "$SWAP_DEV" ]] || { echo "ERROR: no swap partition found in /etc/fstab or labelled SWAP"; false; }
+SWAP_UUID="$(sudo blkid -c /dev/null -s UUID -o value "$SWAP_DEV")"
+[[ -n "$SWAP_UUID" ]] || { echo "ERROR: could not read swap filesystem UUID"; false; }
+RESUME_ARGS="resume=UUID=$SWAP_UUID"
+
+sudo sed -Ei '/^GRUB_CMDLINE_LINUX=/ s/ ?resume=[^ "]+//g' /etc/default/grub
+sudo sed -i "/^GRUB_CMDLINE_LINUX=/ s|\"\$| $RESUME_ARGS\"|" /etc/default/grub
+if [[ -f /etc/kernel/cmdline ]]; then
+    sudo sed -Ei 's/ ?resume=[^ ]+//g' /etc/kernel/cmdline
+    sudo sed -i "s|\$| $RESUME_ARGS|" /etc/kernel/cmdline
+fi
+
+sudo dracut --force --regenerate-all
+sudo grub2-mkconfig -o /boot/grub2/grub.cfg
+```
+
+After reboot, verify and test hibernation:
+
+```bash
+grep -o 'resume=[^ ]*' /proc/cmdline
+swapon --show
+sudo systemctl hibernate
 ```
 
 #### 17. Tune `updatedb`
@@ -326,6 +362,8 @@ sudo snapper -c root set-config \
   TIMELINE_LIMIT_YEARLY=0 \
   EMPTY_PRE_POST_CLEANUP=yes \
   EMPTY_PRE_POST_MIN_AGE=3600
+
+sudo restorecon -v /.snapshots
 
 sudo systemctl disable snapper-boot.timer
 sudo systemctl enable --now snapper-timeline.timer
@@ -378,7 +416,6 @@ sudo umount -R /mnt/fedora
 sudo setenforce 1
 sudo reboot
 ```
-
 
 ## Post-Installation
 

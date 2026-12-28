@@ -27,7 +27,6 @@
 
 This guide sets up Fedora Server with Headless Management, static networking, and Cockpit, using the same flat BTRFS + Snapper + grub-btrfs stack as the desktop edition.
 
-
 This configuration is ideal for:
 - Homelab and production servers managed via Cockpit / SSH
 - Systems where updates run via `dnf` or Cockpit's Software page
@@ -42,13 +41,12 @@ This configuration is ideal for:
 - **RAM**: 4 GB minimum, 8 GB+ recommended
 - **Internet Connection**: Required during post-reboot setup
 
-
 ## Disk Partitioning Scheme
 
 | Partition | Label | Type | Format | Size | Mount Point |
 |-----------|-------|------|--------|------|-------------|
 | **EFI System Partition** | `ESP` | EFI System Partition | FAT32 / vfat | 1 GiB | `/boot/efi` |
-| **Swap** (optional) | `SWAP` | Swap | swap | As needed | - |
+| **Swap Partition** (optional) | `SWAP` | Swap | swap | As needed | - |
 | **System Partition** | `SYSTEM` | Linux Filesystem | BTRFS | Remaining space | - |
 
 **Subvolumes**:
@@ -67,7 +65,6 @@ This configuration is ideal for:
 - Unlike Debian or Arch, Fedora no longer needs `/var` split into multiple subvolumes. Since Fedora 36 the RPM database lives in `/usr/lib/sysimage/rpm` (with `/var/lib/rpm` as a symlink). Source: [RelocateRPMToUsr](https://fedoraproject.org/wiki/Changes/RelocateRPMToUsr). This allows boot-to-snapshot and transactional-style recovery.
 - The downside: `snapper rollback` is deeply integrated with [SUSE's nested subvolume layout](https://rootco.de/2018-01-19-opensuse-btrfs-subvolumes/) and GRUB plugins. On Fedora it leaves bootloader entries inconsistent, but now we have better workarounds for snapper to have easy and flexible rollbacks, see [plugin explanation](../plugin-explanation.md).
 - No dedicated subvolume for `/root` mountpoint (root's home), RHEL design enforces `/root` as a mandatory directory inside `/`. Sources: [Bug 710388](https://bugzilla.redhat.com/show_bug.cgi?id=710388), [wayback machine](https://web.archive.org/web/20260928213401/https://bugzilla.redhat.com/show_bug.cgi?id=710388), [anaconda.conf](https://github.com/rhinstaller/anaconda/blob/7ad05432f13483177d1ff16cb4dd0addc072d6b7/data/anaconda.conf#L271).
-
 
 ## Manual installation steps
 
@@ -371,6 +368,8 @@ sudo snapper -c root set-config \
   EMPTY_PRE_POST_CLEANUP=yes \
   EMPTY_PRE_POST_MIN_AGE=3600
 
+sudo restorecon -v /.snapshots
+
 sudo systemctl disable snapper-boot.timer
 sudo systemctl enable --now snapper-timeline.timer
 sudo systemctl enable --now snapper-cleanup.timer
@@ -422,7 +421,6 @@ sudo umount -R /mnt/fedora
 sudo setenforce 1
 sudo reboot
 ```
-
 
 ## Post-Installation
 

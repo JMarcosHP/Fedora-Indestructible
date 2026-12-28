@@ -6,12 +6,19 @@
 
 - [Introduction](#introduction)
 - [Prerequisites](#prerequisites)
-- [Disk Layout and Partitioning Scheme Created by Kickstart](#disk-layout-and-partitioning-scheme-created-by-kickstart)
-  - [And this BTRFS Layout:](#and-this-btrfs-layout)
+- [Disk Partitioning Scheme Created by Kickstart](#disk-partitioning-scheme-created-by-kickstart)
+  - [BTRFS Subvolume Layout:](#btrfs-subvolume-layout)
 - [Installation steps](#installation-steps)
   - [Prepare the installation USB](#prepare-the-installation-usb)
   - [Prepare the kickstart USB](#prepare-the-kickstart-usb)
   - [Edit the kickstart template](#edit-the-kickstart-template)
+    - [Replace the markers](#3-replace-the-markers)
+    - [Find the target disk](#find-the-target-disk)
+    - [Optional swap partition and hibernation](#optional-swap-partition-and-hibernation)
+    - [Network configuration](#network-configuration)
+    - [Accounts, language, keyboard and SSH key](#accounts-language-keyboard-and-ssh-key)
+    - [Desktop environment](#desktop-environment)
+    - [Validate and copy the kickstart](#validate-and-copy-the-kickstart)
   - [Boot and load the kickstart](#boot-and-load-the-kickstart)
   - [Automated installation and first boot](#automated-installation-and-first-boot)
   - [Finish the setup](#finish-the-setup)
@@ -34,17 +41,19 @@ Use the real template [`desktop-kickstart.ks`](../kickstart/desktop-kickstart.ks
 - **Disk Space**: Minimum 30 GB (more recommended for `/home` and snapshots)
 - **RAM**: 4 GB minimum, 8 GB+ recommended
 - **Internet Connection**: Required during installation for package downloads and during post-reboot setup
+- **Hibernation (optional)**: Requires a swap partition of at least RAM + 1 GiB and Secure Boot disabled
 
-## Disk Layout and Partitioning Scheme Created by Kickstart
+## Disk Partitioning Scheme Created by Kickstart
 
 All the templates create a single-disk GPT partitioning scheme with:
 
 | Partition | Label | Type | Format | Size | Mount Point |
 |-----------|-------|------|--------|------|-------------|
 | **EFI System Partition** | `ESP` | EFI System Partition | FAT32 / vfat | 1 GiB (or 1.0737 GB) | `/boot/efi` |
+| **Swap Partition** (optional) | `SWAP` | Linux swap | swap | As needed | - |
 | **System Partition** | `SYSTEM` | Linux Filesystem | BTRFS | Remaining space | - |
 
-### And this BTRFS Layout:
+### BTRFS Subvolume Layout:
 
 | Subvolume | Mountpoint | Purpose |
 |-----------|------------|---------|
@@ -88,7 +97,6 @@ sudo mount /dev/sdX1 /mnt/ks
 
 ### Edit the kickstart template
 
-
 | Marker | Replace with |
 |--------|--------------|
 | `REPLACE_DISK` | Whole-disk `/dev/disk/by-id/...` path from the listing above, without a `-partN` suffix |
@@ -108,7 +116,7 @@ sudo mount /dev/sdX1 /mnt/ks
 
 - Dual-boot can be used from another disk or after completing the installation with this method.
 
-#### 3. Replace the markers and select the desktop environment
+#### 3. Replace the markers
 
 First of all, clone this repository and change to the `kickstart` directory:
 
@@ -122,6 +130,8 @@ Edit the [`desktop-kickstart.ks`](../kickstart/desktop-kickstart.ks)   before co
 ```bash
 nano desktop-kickstart.ks
 ```
+
+#### Find the target disk
 
 Find the exact target disk first. This lists one line per whole disk with its size and model; take the rightmost parameter (`ID-LINK`) of the target disk and complete the path: `REPLACE_DISK=/dev/disk/by-id/<ID-LINK>`. Never use a `usb-...` entry: those are the installation sticks.
 
@@ -137,7 +147,9 @@ lsblk -dno SIZE,MODEL,ID-LINK | awk 'NF>1'
 
 For example, the first disk above, `REPLACE_DISK` becomes `/dev/disk/by-id/wwn-0x50014ee267c182e9`.
 
-**Optional swap partition.** The template ships one commented-out line before the `SYSTEM` partition. Uncomment it and set `REPLACE_SWAP_SIZE` to the size in MiB (for example `8192` for 8 GiB; use at least your RAM size if you plan to hibernate) if you want a dedicated swap partition, and leave it commented otherwise:
+#### Optional swap partition and hibernation
+
+The template ships one commented-out line before the `SYSTEM` partition. Uncomment it and set `REPLACE_SWAP_SIZE` to the size in MiB (for example `8192` for 8 GiB) if you want a dedicated swap partition, and leave it commented otherwise:
 
 ```ks
 part swap --fstype=swap --label=SWAP --size=8192 --ondisk=REPLACE_DISK
@@ -145,13 +157,19 @@ part swap --fstype=swap --label=SWAP --size=8192 --ondisk=REPLACE_DISK
 
 The `SYSTEM` partition grows into whatever space remains, so the swap partition takes its share first. Anaconda writes its `fstab` entry and the `%pre-install` tuning preserves it.
 
+To enable hibernation, uncomment `SWAP_MODE=hibernate` in the `%pre` section and keep the swap partition sized at least RAM + 1 GiB. When swap exists, the installer adds `resume=UUID=<swap filesystem UUID>` to the kernel command line and regenerates the initramfs so dracut includes the `resume` module automatically from `resume=`. With the default `SWAP_MODE=plain`, no `resume=` is configured. Without a swap partition no resume configuration is generated. Hibernation requires Secure Boot disabled: kernel lockdown blocks hibernation while Secure Boot is active, and the Kickstart does not check or change the Secure Boot state.
+
+#### Network configuration
+
 The template uses DHCP by default. If you need a static IP, comment the DHCP `network` line and uncomment the static alternative with your values. For example:
 
 ```bash
 network --bootproto=static --device=enp42s0 --ip=192.168.1.3 --netmask=255.255.255.0 --gateway=192.168.1.254 --nameserver=8.8.8.8 --hostname=PC-Gamer --activate
 ```
 
-**Accounts, language, keyboard and SSH key.** The template already contains these lines; edit their values while the file is open:
+#### Accounts, language, keyboard and SSH key
+
+The template already contains these lines; edit their values while the file is open:
 
 - **Root account (locked by default).** `rootpw --lock` leaves root without a password; you administer the system through the wheel user. To unlock root with a password instead, replace that line with `rootpw --iscrypted <HASH>` using a hash generated below (add `--allow-ssh` only if remote root password login is really needed). For key-only root access, keep `rootpw --lock` and add an `sshkey --username=root` line (see SSH key below).
 - **User creation and password.** The `user` line creates your administrator (`--groups=wheel`). Generate its password hash interactively so it never lands in shell history, and paste the `$6$...` result into `--password=`, keeping `--iscrypted`:
@@ -160,7 +178,7 @@ network --bootproto=static --device=enp42s0 --ip=192.168.1.3 --netmask=255.255.2
 openssl passwd -6
 ```
 
-  Replace `REPLACE_GECOS` with your full name (keep the quotes if it has spaces). Optional extras on the same line: `--shell=/bin/zsh`, `--uid=<id>`.
+Replace `REPLACE_GECOS` with your full name (keep the quotes if it has spaces). Optional extras on the same line: `--shell=/bin/zsh`, `--uid=<id>`.
 - **Language, keyboard layout and timezone.** Replace the `lang`, `keyboard` and `timezone` lines with your values; `--vckeymap` (console) and `--xlayouts` (graphical) must name the same layout. Browse the valid values with `localectl list-locales`, `localectl list-keymaps` and `timedatectl list-timezones`:
 
 ```ks
@@ -171,12 +189,16 @@ timezone Europe/Madrid --utc
 
 - **SSH public key (optional).** Uncomment the `sshkey` line and paste the full contents of your public key file (`cat ~/.ssh/id_ed25519.pub`, one line, inside the quotes). If you do not have a key pair yet, create one with `ssh-keygen -t ed25519`. Repeat the `sshkey` line per key or user. Never put a private key in the kickstart file.
 
+#### Desktop environment
+
 In `%packages`, uncomment exactly one environment matching the desktop you want:
 
 ```ks
 #@^workstation-product-environment # AKA GNOME Desktop
 #@^kde-desktop-environment
 ```
+
+#### Validate and copy the kickstart
 
 Validate the file before using it, then copy it to the root of the `KS` USB and unmount it:
 

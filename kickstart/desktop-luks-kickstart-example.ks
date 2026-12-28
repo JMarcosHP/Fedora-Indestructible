@@ -382,9 +382,6 @@ fi
     echo 'add_dracutmodules+=" crypt "'
     echo "install_items+=\" ${INITRAMFS_FILES[*]} \""
     if [[ "$EFFECTIVE_UNLOCK_MODE" == tpm2* ]]; then echo 'add_dracutmodules+=" tpm2-tss "'; fi
-    if [[ "$SWAP_MODE" == hibernate && -n "$SWAP_LUKS_UUID" ]]; then
-        echo 'add_dracutmodules+=" resume "'
-    fi
 } > "$DRACUT_CONF"
 
 # Kernel command line: drop Anaconda's resume=, add ours.
