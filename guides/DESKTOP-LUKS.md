@@ -18,7 +18,6 @@
     - [Find the target disk](#find-the-target-disk)
     - [LUKS passphrase](#luks-passphrase)
     - [Unlock mode](#unlock-mode)
-    - [Optional swap partition and hibernation](#optional-swap-partition-and-hibernation)
     - [Network configuration](#network-configuration)
     - [Accounts, language, keyboard and SSH key](#accounts-language-keyboard-and-ssh-key)
     - [Desktop environment](#desktop-environment)
@@ -126,9 +125,9 @@ The template has one commented-out swap partition line before `SYSTEM`:
 part swap --fstype=swap --label=SWAP --size=REPLACE_SWAP_SIZE --ondisk=REPLACE_DISK
 ```
 
-Uncomment it and set `REPLACE_SWAP_SIZE` in MiB if you want disk swap. Every swap partition created by the template is converted to LUKS2 and unlocked with the keyfile.
+Uncomment it and set `REPLACE_SWAP_SIZE` to the size in MiB (for example `8192` for 8 GiB; use at least your RAM size plus 1 GiB if you plan to hibernate) if you want disk swap, and leave it commented otherwise. The `SYSTEM` partition grows into whatever space remains, so the swap partition takes its share first. Anaconda writes its `fstab` entry and the `%pre-install` tuning preserves it. Every swap partition created by the template is converted to LUKS2 and unlocked with the keyfile.
 
-`SWAP_MODE` controls hibernation:
+`SWAP_MODE` controls hibernation. To enable it, uncomment `SWAP_MODE=hibernate` in `%pre`:
 
 - **`encrypted` (default)**: swap is unlocked silently in the initramfs with the keyfile and used as ordinary swap. No `resume=` is configured.
 - **`hibernate`**: use it only together with the swap partition line, sized at least **RAM + 1 GiB**. When swap exists, the installer aborts with a readable MiB error if the partition is smaller. It adds the swap LUKS UUID to the kernel command line, sets `resume=UUID=<swap filesystem UUID>`, and regenerates the initramfs so dracut includes the `resume` module automatically from `resume=` and the initramfs unlocks swap early and resumes from it. Without a swap partition no resume configuration is generated.
@@ -218,17 +217,7 @@ Replace `REPLACE_LUKS_PASSPHRASE` with a passphrase of at least 12 characters, s
 
 In the `%pre` section, just uncomment only one `#` option. Choose `keyfile`, `passphrase`, `tpm2`, or `tpm2+keyfile`; see [Encryption and Unlock Modes](#encryption-and-unlock-modes) for the behavior of each mode.
 
-#### Optional swap partition and hibernation
-
-The template ships one commented-out line before the `SYSTEM` partition. Uncomment it and set `REPLACE_SWAP_SIZE` to the size in MiB (for example `8192` for 8 GiB; use at least your RAM size plus 1 GiB if you plan to hibernate) if you want a dedicated swap partition, and leave it commented otherwise:
-
-```ks
-part swap --fstype=swap --label=SWAP --size=8192 --ondisk=REPLACE_DISK
-```
-
-The `SYSTEM` partition grows into whatever space remains, so the swap partition takes its share first. Anaconda writes its `fstab` entry and the `%pre-install` tuning preserves it.
-
-To enable hibernation, uncomment `SWAP_MODE=hibernate` in `%pre` and size the swap partition to at least RAM + 1 GiB. Hibernation requires Secure Boot disabled; see [Encrypted Swap and Hibernation](#encrypted-swap-and-hibernation).
+For disk swap and hibernation, see [Encrypted Swap and Hibernation](#encrypted-swap-and-hibernation).
 
 #### Network configuration
 
