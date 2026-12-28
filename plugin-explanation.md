@@ -10,7 +10,7 @@
   - [2. Important-Flag Gathering](#2-important-flag-gathering)
   - [3. Description Building](#3-description-building)
   - [4. PRE Snapshot](#4-pre-snapshot)
-  - [5. POST Snapshot + WAL Fix](#5-post-snapshot--wal-fix)
+  - [5. POST Snapshot](#5-post-snapshot)
   - [6. Bootable Snapshots](#6-bootable-snapshots)
   - [7. Safe Rollback](#7-safe-rollback)
 - [Installation](#installation)
@@ -42,23 +42,23 @@ Two gaps exist on vanilla Fedora:
 
 This repository setup ships two cooperating pieces:
 
-- The packaged `snapper-plugin-dnf5` hook set, snapshots every transaction with concise descriptions, an `important=yes|no` flag, and an RPM SQLite WAL checkpoint.
+- The packaged `snapper-plugin-dnf5` Python action, which snapshots every filesystem-changing transaction with concise descriptions and an `important=yes|no` flag, and skips empty or reason-only transactions.
 - A `system-rollback` script that restores by hand. Renames the target subvolume, creates a writable copy from a RO snapper snapshot and migrates child subvolumes, without ever touching the default subvolume (in this case btrfs top-level ID 5) similar to btrfs-assistant. Allowing to keep GRUB entries consistent.
 
 ## How It Works
 
 ### 1. Transaction Detection
 
-Every DNF5 transaction (CLI `dnf`, Discover/PackageKit via `dnf5daemon`, Cockpit) triggers `libdnf5-plugin-actions` hooks installed by the package:
+Every DNF5 transaction (CLI `dnf`, Discover/PackageKit via `dnf5daemon`, Cockpit) triggers `libdnf5-plugin-actions` hooks installed by the package. Both hooks call the same Python action in JSON mode:
 
-- `pre_transaction` runs the JSON collector once to query `trans_packages`, then runs the main hook to create the PRE snapshot.
-- `post_transaction` runs the main hook to checkpoint the RPM database and create the linked POST snapshot.
+- `pre_transaction` queries `trans_packages`, creates the PRE snapshot and stores its state in libdnf5 `actions_vars` under namespaced `snapper_dnf5_*` keys.
+- `post_transaction` reads and validates that state, creates the linked POST snapshot and clears its variables.
 
-Hooks use `enabled=host-only`, so transactions with an `--installroot` different from `/` are ignored, and `raise_error=0`, so snapshot failures are logged without aborting DNF5. The authoritative config is `/etc/snapper-plugin-dnf5.conf`; `SNAPPER_PLUGIN_CONFIG_FILE` overrides it for testing.
+Hooks use `enabled=host-only`, so transactions with an `--installroot` different from `/` are ignored, and `raise_error=0`, so action errors are logged without aborting DNF5. Transactions with no filesystem changes and reason-change-only transactions are skipped, as is the transaction removing this package. The factory config is `/usr/share/snapper-plugin-dnf5/dnf5-action.conf`; `/etc/snapper-plugin-dnf5.conf` overrides it per key (`SNAPPER_PLUGIN_CONFIG_FILE` changes the override path).
 
 ### 2. Important-Flag Gathering
 
-`important_packages` in `/etc/snapper-plugin-dnf5.conf` lists glob patterns for critical subsystems (kernel, dracut, glibc, systemd, grub2, shim, firmware, NVIDIA/AMD, Mesa/Vulkan, ROCm). A single match in the transaction marks the snapshots with `important=yes` userdata, which Snapper retention can preserve with `NUMBER_LIMIT_IMPORTANT`.
+`important_packages` lists glob patterns for critical subsystems (by default kernel, dracut, glibc, systemd, udev, grub2, shim, kernel/linux firmware and microcode). A match on an incoming or outgoing package marks the snapshots with `important=yes` userdata, which Snapper retention can preserve with `NUMBER_LIMIT_IMPORTANT`. The list can be changed in `/etc/snapper-plugin-dnf5.conf` without replacing the rest of the factory config.
 
 ### 3. Description Building
 
@@ -68,15 +68,15 @@ The plugin summarizes transactions instead of storing raw command lines:
 - GUI: `GUI update 12 packages (kernel +11)`, `GUI install sl`, `GUI remove 2 packages (cowsay +1)`.
 - Offline: `dnf offline install sl`.
 
-GUI transactions are detected from `packagekitd` or `dnf5daemon` in the originating process command line. Transactions run with `dnf5 offline _execute` add the `offline` prefix. The Python collector only gathers transaction package data; description and validation logic run in Bash.
+GUI transactions are detected from `packagekitd` or `dnf5daemon` in the originating process command line. Transactions run with `dnf5 offline _execute` add the `offline` prefix. If `trans_packages` cannot be read, the snapshot degrades to `dnf5 transaction` with `important=no` and logs a warning.
 
 ### 4. PRE Snapshot
 
-The pre hook validates the config and Snapper config, checks that `/usr/lib/sysimage/libdnf5` exists, records the description and `important` flag, and creates the PRE snapshot with `snapper -c <config> create -c number -t pre -p -u important=... -d ...`. A missing Snapper config logs a warning and skips the snapshot; an invalid config or missing libdnf5 directory logs a critical error.
+The pre action reads and merges the configuration and creates the PRE snapshot with `snapper -c <config> create -c number -t pre -p -u important=... -d ...`, then stores config, cleanup algorithm, description, `important` flag and snapshot number in `actions_vars`. `pre_number` is written last as the commit marker. An invalid config logs a warning and skips the snapshot. `fail_on_error=false` is the default: pre snapshot failures are logged and DNF5 continues; with `fail_on_error=true` only a controlled pre snapshot creation failure requests a transaction stop.
 
-### 5. POST Snapshot + WAL Fix
+### 5. POST Snapshot
 
-The post hook runs a best-effort SQLite WAL checkpoint on `/usr/lib/sysimage/rpm/rpmdb.sqlite` (`wal_checkpoint = true`), creates the linked POST snapshot with the same description and `important` userdata, and cleans the per-PID state directory under `/run/snapper-plugin-dnf5/`. The checkpoint reduces inconsistencies between filesystem state and the RPM database on Fedora 44+.
+The post action validates the stored values from `actions_vars` with the same rules as the config file, creates the linked POST snapshot with the same description and `important` userdata, and clears its namespaced variables. Post failures never stop DNF5 and leave the PRE snapshot unpaired and untouched; there is no state directory, WAL checkpoint or automatic orphan cleanup, so any leftover unpaired PRE snapshot is left to Snapper's cleanup limits.
 
 ### 6. Bootable Snapshots
 
@@ -113,7 +113,7 @@ sudo dnf install snapper-plugin-dnf5 -y
 sudo install -m 755 ~/Fedora-Indestructible/scripts/system-rollback /usr/local/bin/system-rollback
 ```
 
-Edit `/etc/snapper-plugin-dnf5.conf` to change `enabled`, `snapper_config`, `cleanup_algorithm`, `wal_checkpoint`, or `important_packages`.
+Edit `/etc/snapper-plugin-dnf5.conf` with only the keys to override over the factory config: `enabled`, `snapper_config`, `cleanup_algorithm`, `fail_on_error` or `important_packages`. Configs from 0.1.x keep working: `[filters] important_packages` is mapped with a deprecation warning, and the removed `wal_checkpoint`/`state_dir` keys are ignored with a warning.
 
 ## Compatibility
 
@@ -129,7 +129,7 @@ Edit `/etc/snapper-plugin-dnf5.conf` to change `enabled`, `snapper_config`, `cle
 - `grub-btrfs` installed and configured for snapshot menu
 - Snapper with a configuration for `/` (default `root`, adjustable in `/etc/snapper-plugin-dnf5.conf`)
 - BTRFS filesystem with snapshot-capable subvolumes
-- `libdnf5-plugin-actions` installed (required by `snapper-plugin-dnf5`)
+- `libdnf5-plugin-actions` and `python3` installed (required by `snapper-plugin-dnf5`)
 
 ## Troubleshooting
 
@@ -157,20 +157,19 @@ Default must stay ID `5`. The script warns if it differs.
 ```
 # Actions hook
 /usr/share/dnf5/libdnf.plugins.conf.d/actions.d/snapper.actions
-# Plugin helpers
-/usr/libexec/snapper-plugin-dnf5/snapper-hook
-/usr/libexec/snapper-plugin-dnf5/snapper-collector
-# Configuration
+# Python action
+/usr/libexec/snapper-plugin-dnf5/snapper-dnf5-action
+# Factory configuration
+/usr/share/snapper-plugin-dnf5/dnf5-action.conf
+# Local override (optional)
 /etc/snapper-plugin-dnf5.conf
-# Runtime state
-/run/snapper-plugin-dnf5/<PID>/
 # Rollback
 /usr/local/bin/system-rollback
 ```
 
 ### Execution Environment
 
-Hooks run with root privileges inside the DNF5 transaction context, keyed by PID so parallel transactions never mix state.
+The Python action runs with root privileges inside the DNF5 transaction context. PRE/POST state travels in libdnf5 `actions_vars` under namespaced `snapper_dnf5_*` keys, so no runtime state directory is created; the shared variables are cleared at the start and end of each transaction.
 
 ## Credits
 
